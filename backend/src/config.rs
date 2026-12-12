@@ -76,6 +76,12 @@ pub struct ReppoConfig {
     pub api_key: Option<String>,
     pub credit_token: Option<String>,
     pub base_url: String,
+    /// Only spend prepaid credits on tranches at/above this amount (cents).
+    /// Smaller tranches get the labeled sandbox advisory. Default $50.
+    pub live_min_amount_cents: i64,
+    /// Daily Reppo spend cap (USD, last 24h). At $0.22/eval default $2.00
+    /// allows ~9 live evals/day before downgrading to sandbox.
+    pub daily_budget_usd: f64,
 }
 
 impl ReppoConfig {
@@ -201,6 +207,12 @@ impl Config {
                 base_url: env_or("REPPO_BASE_URL", "https://eval.reppo.xyz")
                     .trim_end_matches('/')
                     .to_string(),
+                live_min_amount_cents: env_or("REPPO_LIVE_MIN_AMOUNT_CENTS", "5000")
+                    .parse()
+                    .unwrap_or(5000),
+                daily_budget_usd: env_or("REPPO_DAILY_BUDGET_USD", "2.0")
+                    .parse()
+                    .unwrap_or(2.0),
             },
             kite: KiteConfig {
                 mode: kite_mode,
@@ -227,6 +239,8 @@ impl Config {
             "serv_graph_policy": self.serv.policy_graph().map(|s| s.to_string()),
             "serv_graph_mode": if self.serv.graph_enabled() { "v3" } else if self.serv.is_live() { "v2" } else { "off" },
             "reppo": self.reppo.label(),
+            "reppo_live_min_usd": self.reppo.live_min_amount_cents as f64 / 100.0,
+            "reppo_daily_budget_usd": self.reppo.daily_budget_usd,
             "payment_rail": self.kite.label(),
             "assurance_policy": {
                 "medium_may_release": self.allow_medium_assurance,

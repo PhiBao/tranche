@@ -192,12 +192,26 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                     "evidence_hash": submission.evidence_hash,
                 }))
                 .unwrap_or_default();
+                // Daily Reppo budget breaker: count live eval attempts in the
+                // last 24h (node_runs rows for the independent node). Sandbox/
+                // unconfigured runs also count, which is conservative.
+                let since_reppo =
+                    (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+                let live_evals_last_day: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM node_runs WHERE node_id = 'independent' AND created_at >= ?",
+                )
+                .bind(&since_reppo)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap_or(0);
                 let verdict = reppo::evaluate(
                     &state.cfg.reppo,
                     &state.http,
                     &milestone.title,
                     &milestone.criteria,
                     &trace,
+                    milestone.amount_cents,
+                    live_evals_last_day,
                 )
                 .await;
                 let status = match verdict.status.as_str() {

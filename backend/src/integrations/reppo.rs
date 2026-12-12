@@ -4,8 +4,32 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+pub const EVAL_COST_USD: f64 = 0.22; // 440 prepaid credits per evaluation
+
 const POLL_INTERVAL: Duration = Duration::from_secs(4);
 const MAX_POLLS: u32 = 45; // ~180s, above the documented 30-90s settle window
+
+/// Pure gate: returns Some(reason) when a live eval must NOT be spent on
+/// (below the amount threshold or over the daily budget), None to run live.
+pub fn live_gate(
+    cfg: &ReppoConfig,
+    amount_cents: i64,
+    live_evals_last_day: i64,
+) -> Option<String> {
+    if amount_cents < cfg.live_min_amount_cents {
+        return Some(format!(
+            "Live Reppo skipped: tranche is below the ${:.2} live-verification threshold. Sandbox advisory only; assurance stays medium.",
+            cfg.live_min_amount_cents as f64 / 100.0
+        ));
+    }
+    if live_evals_last_day as f64 * EVAL_COST_USD >= cfg.daily_budget_usd {
+        return Some(format!(
+            "Live Reppo skipped: daily budget of ${:.2} reached. Sandbox advisory only until the window resets.",
+            cfg.daily_budget_usd
+        ));
+    }
+    None
+}
 
 pub async fn evaluate(
     cfg: &ReppoConfig,
@@ -13,7 +37,14 @@ pub async fn evaluate(
     milestone_title: &str,
     criteria: &str,
     trace: &str,
+    amount_cents: i64,
+    live_evals_last_day: i64,
 ) -> ReppoVerdict {
+    if cfg.mode == ReppoMode::LiveLite {
+        if let Some(reason) = live_gate(cfg, amount_cents, live_evals_last_day) {
+            return ReppoVerdict::unavailable("sandbox", &reason);
+        }
+    }
     match cfg.mode {
         ReppoMode::Unconfigured => ReppoVerdict::unavailable(
             "unconfigured",
@@ -264,6 +295,33 @@ fn parse_completed(value: &Value, eval_id: &str) -> ReppoVerdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_at(min_cents: i64, budget: f64) -> ReppoConfig {
+        ReppoConfig {
+            mode: ReppoMode::LiveLite,
+            api_key: None,
+            credit_token: Some("test-token".into()),
+            base_url: "https://eval.reppo.xyz".into(),
+            live_min_amount_cents: min_cents,
+            daily_budget_usd: budget,
+        }
+    }
+
+    #[test]
+    fn gate_blocks_small_tranches() {
+        let cfg = cfg_at(5000, 2.0);
+        assert!(live_gate(&cfg, 4999, 0).is_some());
+        assert!(live_gate(&cfg, 5000, 0).is_none());
+        assert!(live_gate(&cfg, 25000, 0).is_none());
+    }
+
+    #[test]
+    fn gate_blocks_over_daily_budget() {
+        let cfg = cfg_at(5000, 2.0);
+        // 10 evals * $0.22 = $2.20 >= $2.00 cap
+        assert!(live_gate(&cfg, 10000, 10).is_some());
+        assert!(live_gate(&cfg, 10000, 9).is_none());
+    }
 
     #[test]
     fn parses_completed_eval() {
