@@ -1,23 +1,9 @@
 import Link from "next/link";
 import { Wordmark } from "./Mark";
 
-export function Ticker() {
-  return (
-    <div className="ticker">
-      <div className="wrap ticker-inner">
-        <span>
-          <span className="ticker-dot" /> SERV Hackathon 02 · Kite Track
-        </span>
-        <span className="ticker-right">Nov 2–15, 2026 · Online</span>
-      </div>
-    </div>
-  );
-}
-
 export function SiteHeader() {
   return (
     <>
-      <Ticker />
       <header className="site-header">
         <div className="wrap header-inner">
           <Link href="/" aria-label="Tranche home">
