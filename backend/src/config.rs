@@ -66,6 +66,7 @@ impl ServConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReppoMode {
     LiveLite,
+    LiveApi,
     Sandbox,
     Unconfigured,
 }
@@ -88,13 +89,14 @@ impl ReppoConfig {
     pub fn label(&self) -> &'static str {
         match self.mode {
             ReppoMode::LiveLite => "live_lite",
+            ReppoMode::LiveApi => "live_api",
             ReppoMode::Sandbox => "sandbox",
             ReppoMode::Unconfigured => "unconfigured",
         }
     }
 
     pub fn is_live(&self) -> bool {
-        self.mode == ReppoMode::LiveLite
+        matches!(self.mode, ReppoMode::LiveLite | ReppoMode::LiveApi)
     }
 }
 
@@ -152,9 +154,16 @@ impl Config {
             "live" | "live_lite" => {
                 if reppo_credit_token.is_some() {
                     ReppoMode::LiveLite
+                } else if reppo_api_key.is_some() {
+                    ReppoMode::LiveApi
                 } else {
-                    // The standard API path settles in 10+ minutes; the demo cannot wait.
-                    // Treat it as configured-but-not-inline and fall back to sandbox honestly.
+                    ReppoMode::Sandbox
+                }
+            }
+            "live_api" | "api" => {
+                if reppo_api_key.is_some() {
+                    ReppoMode::LiveApi
+                } else {
                     ReppoMode::Sandbox
                 }
             }
@@ -164,7 +173,7 @@ impl Config {
                 if reppo_credit_token.is_some() {
                     ReppoMode::LiveLite
                 } else if reppo_api_key.is_some() {
-                    ReppoMode::Sandbox
+                    ReppoMode::LiveApi
                 } else {
                     ReppoMode::Unconfigured
                 }

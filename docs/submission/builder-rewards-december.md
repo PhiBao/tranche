@@ -31,7 +31,7 @@ Window: December 2026 - February 2027. Same requirements for H02 returners and n
 
 ## Still to do in December
 
-1. **(Done Dec 12)** SERV key set + live-verified. Still open: set `REPPO_CREDIT_TOKEN` on Fly if you want live Reppo (high assurance releases); without it runs hold at medium. Reppo token was shown once at purchase — if lost, top up via `scripts/x402-credits/buy.mjs`.
+1. **(Done Dec 12)** SERV key set + live-verified. Reppo standard API path wired Dec 12 (`live_api`, `/api/v1/agents/evals`, Bearer `rk_` key): local seeded run settled Reppo accept 99/100 (`cmxkhni9j000108l4sr5ynus7`), final `release/high`, receipt `4h8n6kc4qn79` (local DB). Same 440-credit cost; threshold gate + daily cap apply.
 2. **X #1 by Dec 14** (draft below). **X #2 by Dec 28** (before/after + chained graphs).
 3. Week 2 (optional but planned): chain policy graph as recorded advisory live, fix Graph A conservatism (it returned `unsupported` despite passing checks), show `gr_` ids on receipt UI.
 4. Claim freeze Dec 29-31: collect commit links, X URLs, EC proof, wallet address; submit monthly form.

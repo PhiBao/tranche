@@ -40,7 +40,7 @@ pub async fn evaluate(
     amount_cents: i64,
     live_evals_last_day: i64,
 ) -> ReppoVerdict {
-    if cfg.mode == ReppoMode::LiveLite {
+    if cfg.is_live() {
         if let Some(reason) = live_gate(cfg, amount_cents, live_evals_last_day) {
             return ReppoVerdict::unavailable("sandbox", &reason);
         }
@@ -55,7 +55,14 @@ pub async fn evaluate(
             "Reppos sandbox endpoint was retired in the current API. Configure REPPO_CREDIT_TOKEN for a live independent verdict. This node is advisory only and never gates a payment.",
         ),
         ReppoMode::LiveLite => live(cfg, http, milestone_title, criteria, trace).await,
+        ReppoMode::LiveApi => live_api(cfg, http, criteria, trace).await,
     }
+}
+
+fn eval_input(criteria: &str, trace: &str) -> String {
+    format!(
+        "You are an independent evaluator for a milestone payment. Judge the CLAIM against the evidence, not the prose style of the response.\n\nMilestone criteria:\n{criteria}\n\nEvidence bundle (JSON):\n{trace}\n\nQuestion: Does the evidence support the claim and satisfy the milestone criteria? Return a verdict on the claim."
+    )
 }
 
 async fn live(
@@ -72,9 +79,7 @@ async fn live(
         );
     };
 
-    let input = format!(
-        "You are an independent evaluator for a milestone payment. Judge the CLAIM against the evidence, not the prose style of the response.\n\nMilestone criteria:\n{criteria}\n\nEvidence bundle (JSON):\n{trace}\n\nQuestion: Does the evidence support the claim and satisfy the milestone criteria? Return a verdict on the claim."
-    );
+    let input = eval_input(criteria, trace);
     let truncated = input.chars().take(48_000).collect::<String>();
     let payload = json!({
         "taskType": "claim",
@@ -174,7 +179,7 @@ async fn live(
             .unwrap_or("")
             .to_ascii_uppercase();
         match state.as_str() {
-            "COMPLETED" => return parse_completed(&value, &eval_id),
+            "COMPLETED" => return parse_completed(&value, &eval_id, "live_lite"),
             "FAILED" => {
                 return ReppoVerdict {
                     eval_id: Some(eval_id),
@@ -201,13 +206,140 @@ async fn live(
     }
 }
 
+
+/// Standard Evaluation API path (Bearer `rk_...` API key):
+/// `POST /api/v1/agents/evals` then poll `GET /api/v1/agents/evals/{id}`.
+/// Same 440-credit panel cost as x402 lite, funded by card top-up in the
+/// Reppo console instead of a Base wallet. Per eval.reppo.xyz/agents.md.
+async fn live_api(
+    cfg: &ReppoConfig,
+    http: &Client,
+    criteria: &str,
+    trace: &str,
+) -> ReppoVerdict {
+    let Some(key) = cfg.api_key.as_deref() else {
+        return ReppoVerdict::unavailable(
+            "live_api",
+            "REPPO_API_KEY is missing; the independent verdict cannot be requested.",
+        );
+    };
+    let payload = json!({
+        "taskType": "claim",
+        "input": eval_input(criteria, trace).chars().take(48_000).collect::<String>(),
+    });
+    let submit_url = format!("{}/api/v1/agents/evals", cfg.base_url);
+    let response = http
+        .post(&submit_url)
+        .bearer_auth(key)
+        .timeout(Duration::from_secs(30))
+        .json(&payload)
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            return ReppoVerdict {
+                eval_id: None,
+                status: "error".into(),
+                score: None,
+                decision: None,
+                confidence: None,
+                critique: Some(format!("Reppo submit failed: {error}")),
+                mode: "live_api".into(),
+            }
+        }
+    };
+    let status = response.status();
+    let raw = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return ReppoVerdict {
+            eval_id: None,
+            status: "error".into(),
+            score: None,
+            decision: None,
+            confidence: None,
+            critique: Some(format!(
+                "Reppo returned HTTP {status}: {}",
+                raw.chars().take(300).collect::<String>()
+            )),
+            mode: "live_api".into(),
+        };
+    }
+    let submitted: Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(_) => {
+            return ReppoVerdict {
+                eval_id: None,
+                status: "error".into(),
+                score: None,
+                decision: None,
+                confidence: None,
+                critique: Some("Reppo submit did not return an evaluation id.".into()),
+                mode: "live_api".into(),
+            }
+        }
+    };
+    let Some(eval_id) = submitted.get("id").and_then(Value::as_str).map(str::to_string) else {
+        return ReppoVerdict {
+            eval_id: None,
+            status: "error".into(),
+            score: None,
+            decision: None,
+            confidence: None,
+            critique: Some("Reppo submit did not return an evaluation id.".into()),
+            mode: "live_api".into(),
+        };
+    };
+    let poll_url = format!("{}/api/v1/agents/evals/{eval_id}", cfg.base_url);
+    for _ in 0..MAX_POLLS {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        let poll = http.get(&poll_url).bearer_auth(key).timeout(Duration::from_secs(30)).send().await;
+        let raw = match poll {
+            Ok(response) => response.text().await.unwrap_or_default(),
+            Err(_) => continue,
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else { continue };
+        let state = value.get("status").and_then(Value::as_str).unwrap_or("").to_ascii_uppercase();
+        match state.as_str() {
+            "COMPLETED" => return parse_completed(&value, &eval_id, "live_api"),
+            "FAILED" => {
+                return ReppoVerdict {
+                    eval_id: Some(eval_id),
+                    status: "failed".into(),
+                    score: None,
+                    decision: None,
+                    confidence: None,
+                    critique: Some("The evaluation failed and was not charged. Resubmit to try again.".into()),
+                    mode: "live_api".into(),
+                }
+            }
+            _ => continue,
+        }
+    }
+    ReppoVerdict {
+        eval_id: Some(eval_id),
+        status: "pending".into(),
+        score: None,
+        decision: None,
+        confidence: None,
+        critique: Some("The evaluation is still queued after ~2 minutes. It was not charged; a refresh will not recover it — resubmit to retry.".into()),
+        mode: "live_api".into(),
+    }
+}
+
 /// One-shot poll for a previously submitted evaluation. Used by the refresh
 /// endpoint when a verdict was still queued at the end of the inline window.
 pub async fn poll_once(cfg: &ReppoConfig, http: &Client, eval_id: &str) -> Option<ReppoVerdict> {
-    let Some(token) = cfg.credit_token.as_deref() else {
-        return None;
+    let (token, url, mode_label): (&str, String, &str) = match cfg.mode {
+        ReppoMode::LiveApi => {
+            let key = cfg.api_key.as_deref()?;
+            (key, format!("{}/api/v1/agents/evals/{eval_id}", cfg.base_url), "live_api")
+        }
+        _ => {
+            let token = cfg.credit_token.as_deref()?;
+            (token, format!("{}/api/v1/x402/evals/{eval_id}", cfg.base_url), "live_lite")
+        }
     };
-    let url = format!("{}/api/v1/x402/evals/{eval_id}", cfg.base_url);
     let response = http
         .get(&url)
         .bearer_auth(token)
@@ -223,7 +355,7 @@ pub async fn poll_once(cfg: &ReppoConfig, http: &Client, eval_id: &str) -> Optio
         .unwrap_or("")
         .to_ascii_uppercase();
     match state.as_str() {
-        "COMPLETED" => Some(parse_completed(&value, eval_id)),
+        "COMPLETED" => Some(parse_completed(&value, eval_id, mode_label)),
         "FAILED" => Some(ReppoVerdict {
             eval_id: Some(eval_id.to_string()),
             status: "failed".into(),
@@ -231,13 +363,13 @@ pub async fn poll_once(cfg: &ReppoConfig, http: &Client, eval_id: &str) -> Optio
             decision: None,
             confidence: None,
             critique: Some("The evaluation failed and was not charged.".into()),
-            mode: "live_lite".into(),
+            mode: mode_label.to_string(),
         }),
         _ => None,
     }
 }
 
-fn parse_completed(value: &Value, eval_id: &str) -> ReppoVerdict {
+fn parse_completed(value: &Value, eval_id: &str, mode: &str) -> ReppoVerdict {
     let result = value.get("result").cloned().unwrap_or(Value::Null);
     let score = result
         .get("score")
@@ -288,7 +420,7 @@ fn parse_completed(value: &Value, eval_id: &str) -> ReppoVerdict {
         },
         confidence,
         critique,
-        mode: "live_lite".into(),
+        mode: mode.to_string(),
     }
 }
 
@@ -335,10 +467,25 @@ mod tests {
                 "reason": "Evidence supports the claim."
             }
         });
-        let verdict = parse_completed(&value, "eval_1");
+        let verdict = parse_completed(&value, "eval_1", "live_lite");
         assert_eq!(verdict.eval_id.as_deref(), Some("eval_1"));
         assert_eq!(verdict.score, Some(82));
         assert_eq!(verdict.decision.as_deref(), Some("accept"));
+        assert!(verdict.accepted_live());
+    }
+
+    #[test]
+    fn parses_agents_api_completed_eval() {
+        let value = json!({
+            "id": "eval_api_1",
+            "status": "COMPLETED",
+            "score": 82,
+            "route": "ship",
+            "result": {"score": 82, "decision": "accept", "confidence": "high", "route": "ship", "reason": "Evidence supports the claim."}
+        });
+        let verdict = parse_completed(&value, "eval_api_1", "live_api");
+        assert_eq!(verdict.mode, "live_api");
+        assert_eq!(verdict.score, Some(82));
         assert!(verdict.accepted_live());
     }
 
@@ -348,7 +495,7 @@ mod tests {
             "status": "COMPLETED",
             "result": {"score": 12, "route": "block", "reason": "Unsupported numbers."}
         });
-        let verdict = parse_completed(&value, "eval_2");
+        let verdict = parse_completed(&value, "eval_2", "live_lite");
         assert_eq!(verdict.decision.as_deref(), Some("reject"));
         assert!(verdict.rejected());
     }

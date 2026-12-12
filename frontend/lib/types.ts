@@ -47,7 +47,7 @@ export interface EngineReport {
   serv_graph_verification?: string | null;
   serv_graph_policy?: string | null;
   serv_graph_mode?: string;
-  reppo: "live_lite" | "sandbox" | "unconfigured";
+  reppo: "live_lite" | "live_api" | "sandbox" | "unconfigured";
   reppo_live_min_usd?: number;
   reppo_daily_budget_usd?: number;
   payment_rail: "kite_passport" | "ledger";

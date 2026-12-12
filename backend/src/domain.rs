@@ -331,7 +331,7 @@ impl ReppoVerdict {
     }
 
     pub fn rejected(&self) -> bool {
-        self.mode == "live_lite"
+        matches!(self.mode.as_str(), "live_lite" | "live_api")
             && self
                 .decision
                 .as_deref()
@@ -340,7 +340,7 @@ impl ReppoVerdict {
     }
 
     pub fn accepted_live(&self) -> bool {
-        self.mode == "live_lite"
+        matches!(self.mode.as_str(), "live_lite" | "live_api")
             && self
                 .decision
                 .as_deref()

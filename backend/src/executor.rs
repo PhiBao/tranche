@@ -545,7 +545,7 @@ fn decide(
     }
     // When live Reppo is configured, an unsettled verdict is not evidence.
     // Hold the release for a human instead of auto-releasing on SERV alone.
-    if reppo.mode == "live_lite" && reppo.status != "settled" {
+    if matches!(reppo.mode.as_str(), "live_lite" | "live_api") && reppo.status != "settled" {
         return FinalDecision::Review;
     }
     if serv == FinalDecision::Review {

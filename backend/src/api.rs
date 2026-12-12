@@ -677,7 +677,7 @@ pub async fn refresh_reppo(
         .await
         .map_err(internal)?
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "No verdict yet"))?;
-    if verdict.reppo_mode != "live_lite" {
+    if !matches!(verdict.reppo_mode.as_str(), "live_lite" | "live_api") {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
             "Reppo is not in live mode for this verdict.",

@@ -48,7 +48,7 @@ export function EngineStrip({ paymentRail }: { paymentRail?: string }) {
               failed
                 ? "off"
                 : engines
-                  ? engines.reppo === "live_lite"
+                  ? (engines.reppo === "live_lite" || engines.reppo === "live_api")
                     ? "live"
                     : engines.reppo === "sandbox"
                       ? "warn"
@@ -61,6 +61,8 @@ export function EngineStrip({ paymentRail }: { paymentRail?: string }) {
             : engines
               ? engines.reppo === "live_lite"
                 ? "live · x402 credits"
+                : engines.reppo === "live_api"
+                  ? "live · api key"
                 : engines.reppo === "sandbox"
                   ? "sandbox verdict"
                   : "not configured"
