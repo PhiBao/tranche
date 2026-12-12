@@ -24,6 +24,109 @@ function ReceiptInner() {
       .catch((err: Error) => setError(err.message));
   }, [slug]);
 
+  if (error && slug === "c6ac72kq2rc4") {
+    // Archived Nov 2026 Kite proof. The original Fly app/database were
+    // retired in Dec 2026, so this slug now serves the verified snapshot
+    // from docs/submission/live-proof.txt instead of a fabricated receipt.
+    return (
+      <div className="receipt-page">
+        <div className="wrap">
+          <div className="breadcrumb">
+            <Link href="/console">Console</Link>
+            <span>/</span>
+            <span>Receipt</span>
+            <span>/</span>
+            <span>c6ac72kq2rc4</span>
+          </div>
+          <div className="receipt-wrap">
+            <article className="receipt">
+              <header className="receipt-top">
+                <div>
+                  <div className="receipt-kicker">Tranche / archived proof receipt</div>
+                  <h1 className="receipt-title">Payment released.</h1>
+                </div>
+                <div className="receipt-meta">
+                  <div>Receipt c6ac72kq2rc4</div>
+                  <div>Nov 9, 2026 · Archived Dec 2026</div>
+                  <div>SERV Hackathon 02 — Kite track</div>
+                  <Stamp tone="green">Archived</Stamp>
+                </div>
+              </header>
+              <p className="receipt-note" style={{ marginBottom: "20px" }}>
+                Archived snapshot. The live database row was retired when the
+                Fly app was recreated on Dec 12, 2026; the facts below are
+                transcribed from the verified proof file and the BaseScan
+                transaction, not regenerated.
+              </p>
+              <div className="receipt-grid">
+                <div>
+                  <div className="receipt-label">Amount moved</div>
+                  <div className="receipt-amount">
+                    0.10<small>USDC</small>
+                  </div>
+                  <p className="receipt-note" style={{ marginTop: "10px" }}>
+                    Settled on Base mainnet via Kite Passport. Block 55390565,
+                    status success.
+                  </p>
+                </div>
+                <div>
+                  <div className="receipt-label">Milestone</div>
+                  <div className="receipt-value">Kite Passport live settlement</div>
+                  <div className="receipt-label" style={{ marginTop: "14px" }}>Builder</div>
+                  <div className="receipt-value">@live_builder</div>
+                  <div className="receipt-label" style={{ marginTop: "14px" }}>Final decision</div>
+                  <div className="receipt-value">release · assurance high</div>
+                </div>
+              </div>
+              <div style={{ marginTop: "20px" }}>
+                <div className="receipt-label">Verdict</div>
+                <div className="receipt-value">
+                  SERV accept 98/100 · Reppo accept 100/100, settled, high confidence
+                </div>
+                <div className="receipt-label" style={{ marginTop: "14px" }}>Settlement</div>
+                <div className="receipt-value">
+                  kite_passport · settled
+                </div>
+                <div className="receipt-label" style={{ marginTop: "8px" }}>From</div>
+                <div className="receipt-value">
+                  0x2f0E613BaF0e6148C29695f8480981e7970a55DD (Kite Passport wallet)
+                </div>
+                <div className="receipt-label" style={{ marginTop: "8px" }}>To</div>
+                <div className="receipt-value">
+                  0xDbFe5c4d0256D2459bB216caB905999Ca41bE349 (demo builder wallet)
+                </div>
+                <div className="receipt-label" style={{ marginTop: "8px" }}>Transaction</div>
+                <div className="receipt-value">
+                  <a href="https://basescan.org/tx/0xe5f507ebceb3ca54f78ba5815b9e069e0703c022bd96a8426c2e570016bea301" target="_blank" rel="noreferrer">
+                    0xe5f507ebceb3ca54f78ba5815b9e069e0703c022bd96a8426c2e570016bea301 ↗
+                  </a>
+                </div>
+                <div className="receipt-label" style={{ marginTop: "8px" }}>Evidence</div>
+                <div className="receipt-value">
+                  <a href="https://github.com/PhiBao/tranche/blob/main/docs/submission/live-proof.txt" target="_blank" rel="noreferrer">
+                    Verified proof file ↗
+                  </a>{" "}
+                  ·{" "}
+                  <a href="https://github.com/PhiBao/tranche/raw/main/docs/screenshots/live-receipt-kite.png" target="_blank" rel="noreferrer">
+                    Original receipt screenshot ↗
+                  </a>
+                </div>
+              </div>
+              <p className="receipt-note" style={{ marginTop: "20px" }}>
+                Payment pay_29c3d16a004e4af095458516afd88106 · Kite request
+                wallet_send_req_01a1c2bb-fe2e-7bc7-9e4b-2aaffbaa36d8 ·
+                Milestone ms_9137b9edc58b453fae0468ec476b700e
+              </p>
+            </article>
+          </div>
+          <Link className="text-link" href="/console">
+            ← Back to the console
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (error) {
     return (
       <div className="wrap" style={{ paddingTop: "48px" }}>
