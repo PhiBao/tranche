@@ -1,0 +1,72 @@
+# Kite x SERV Builder Rewards — December plan (Tranche)
+
+Program: <https://gokite.community/online/kite-serv-builder-rewards-2026-12>
+Window: December 2026 - February 2027. Same requirements for H02 returners and new builders.
+
+## Money
+
+- 5 USDC/month/team: 1+ meaningful merge into `main` + X every 2 weeks
+- 15 USDC streak bonus, once, if all 3 months qualify
+- 100 USDC Best Improvement/month + 50 USDC runner-up (Kite + OpenServ pick)
+
+## December qualification state (as of Dec 12)
+
+- [x] Repo public + MIT licence, branch `main`.
+- [x] EC registration merged: <https://github.com/electric-capital/open-dev-data/pull/3184> (Dec 7). Work counts after merge.
+- [x] SERV Graph + Kite together: graphs `gr_344e990d944c1bc5`, `gr_3425e03aca03a9e4`; Kite Passport settlement receipt `c6ac72kq2rc4` (tx `0xe5f507…ea301`).
+- [x] **Code merge:** `0f08459` "Wire SERV Graph Sharding (v3) into Tranche with v2 fallback" on `main`, author `PhiBao <kiter0211@gmail.com>`. Backend calls `/v1/responses` with `gr_…` as model, input in `instructions`, no streaming; falls back to v2 chat on error; policy graph is advisory, Rust `decide()` stays final. 31 Rust tests pass.
+- [ ] Redeploy Fly (blocked: `fly auth login` expired — human-gated).
+- [ ] X post #1 by ~Dec 14.
+- [ ] X post #2 by ~Dec 28.
+- [ ] Monthly claim form at month end (link shared by OpenServ; payout by Jan 10).
+
+## Week 1 ship (done Dec 12, except redeploy)
+
+- `SERV_GRAPH_VERIFICATION_ID`, `SERV_GRAPH_POLICY_ID`, `SERV_GRAPH_MODE` in config + `backend/.env.example`; graph ids in `fly.toml` env (public ids, not secrets).
+- `serv::judge_via_graph`, `serv::policy_gate`, pure bundle/request builders + 7 new unit tests.
+- Assurance treats `serv_graph_live` as live in `executor.rs` + `api.rs` refresh.
+- Policy advisory recorded on the review node `output_json.graph_policy`; never overrides `decide()`.
+- `engine_report` now exposes `serv_graph_verification`, `serv_graph_policy`, `serv_graph_mode`; EngineStrip shows "live · graph" in v3.
+- Dockerfile uses `pnpm exec next build` (pnpm wrapper exits 1 on the Next security-audit nudge even though artifacts build; direct invocation exits 0).
+
+## Still to do in December
+
+1. **Redeploy Fly** after `fly auth login`, then run one seeded sample and confirm `engine=serv_graph_live`, `serv_graph_mode=v3` in `/api/health`. Update this file with the run result. (Costs 1 Reppo eval if the sample runs Reppo live.)
+2. **X #1 by Dec 14** (draft below). **X #2 by Dec 28** (before/after + chained graphs).
+3. Week 2 (optional but planned): chain policy graph as recorded advisory live, fix Graph A conservatism (it returned `unsupported` despite passing checks), show `gr_` ids on receipt UI.
+4. Claim freeze Dec 29-31: collect commit links, X URLs, EC proof, wallet address; submit monthly form.
+
+## X post #1 — ready to copy (post ~Dec 13-14)
+
+Attach: `docs/submission/graphs/tranche-verification.png` (and optionally the release-policy run shot).
+Public image: https://github.com/PhiBao/tranche/raw/main/docs/submission/graphs/tranche-verification.png
+
+> Kite x SERV Builder Rewards — December update for Tranche 🪁
+>
+> This month I wired SERV Graph Sharding (v3) into Tranche for real: verification + policy graphs (`gr_344e…`, `gr_3425…`), called via `/v1/responses` with input in `instructions`. v2 stays as fallback, my Rust policy gate stays final, and Kite Passport still settles. No graph can move money. [graph screenshot]
+>
+> Live: https://tranche-serv.fly.dev · Code: https://github.com/PhiBao/tranche
+>
+> @openservai @GoKiteAI #SERVHackathon
+
+## X post #2 — skeleton (post ~Dec 27-28)
+
+> Tranche December update #2: chained the two SERV graphs end-to-end (verification packet -> policy decision) and put the `gr_` run on the receipt. Checks in code, Jev decides, models judge — money still moves only after proof + Kite Passport. [screenshot]
+>
+> @openservai @GoKiteAI
+
+## Claim form fields (submit end of month)
+
+- Repo: https://github.com/PhiBao/tranche
+- EC evidence: https://github.com/electric-capital/open-dev-data/pull/3184 (merged Dec 7)
+- Commits: `0f08459` +"Wire SERV Graph Sharding (v3) into Tranche with v2 fallback" (+ any follow-ups)
+- X posts: [paste both URLs]
+- One-line summary: Wire SERV v3 Graph Sharding verification + advisory policy graphs into Tranche with v2 fallback; redeploy + live run proof.
+- Wallet: [confirm USDC payout address — human-gated]
+
+## Human-gated
+
+- `fly auth login` then redeploy (session expired Dec 12).
+- Post both X updates; confirm X handle.
+- Confirm payout wallet address.
+- Submit monthly claim form; confirm expansion-round deadline separately.

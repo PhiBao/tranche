@@ -94,6 +94,33 @@ Currently Graph A and Graph B were run in the console and Graph A's output was m
 - Keep external checks in Tranche: GitHub repo-public, README fetch, demo HTTP, numeric grounding, injection safety, Reppo, Kite settlement. The SERV graph cannot run network/file access inside script nodes.
 - Keep the Rust policy gate as final authority. `ALLOW_FIXTURE_RELEASE=false`; `ALLOW_MEDIUM_ASSURANCE=false`. No graph can release funds by itself.
 
+## Backend wiring (Week 1, Dec 12)
+
+Tranche now calls the verification graph from Rust when
+`SERV_GRAPH_VERIFICATION_ID` is a `gr_...` id, `SERV_API_KEY` is set, and
+`SERV_GRAPH_MODE` is not `off` (default `auto`):
+
+- `POST {SERV_BASE_URL}/responses` with `model=<gr_id>` and the evidence
+  bundle JSON-stringified into `instructions`. No `stream` key, no user
+  messages (per console guide). Timeout 90s.
+- Parses `output_text` (then `output[].content[].text`) into a
+  `verification_packet` or direct verdict; maps
+  `supported->accept`, `unsupported->reject`, else `revise`. Score `1`
+  stays `1` (not multiplied to 100).
+- Engine is recorded as `serv_graph_live` with `graph_id`; assurance treats
+  it as live. Any graph error falls back to the v2 chat path with a
+  `tracing::warn!` (fallback is intentional, not silent success).
+- `tranche-release-policy` is called best-effort from the executor as an
+  advisory only: result is merged into the review node's
+  `output_json.graph_policy` for audit. It never overrides Rust `decide()`.
+- `engine_report` exposes `serv_graph_verification`, `serv_graph_policy`,
+  `serv_graph_mode` (`v3`/`v2`/`off`). 31 Rust tests pass with no env.
+
+Live proof pending Fly redeploy + one seeded sample run (see
+`builder-rewards-december.md`). Do not claim live backend graph runs until
+`/api/health` shows `serv_graph_mode=v3` and a node run shows
+`engine=serv_graph_live`.
+
 ## API shape (from console guide; not live-tested here)
 
 ```js
@@ -120,10 +147,14 @@ Real:
 - No `.env` needed for console testing; no secrets stored in repo.
 
 Not claimed:
-- **Not** live API tested from Tranche backend because `SERV_API_KEY` was removed and not provided. No `SERV_GRAPH_ID` production integration claimed.
+- Backend graph caller is implemented and pushed (`0f08459`), but **not yet
+  live-proven from Tranche** until Fly is redeployed (Fly login expired
+  Dec 12) and a seeded sample shows `serv_graph_live`. No `SERV_API_KEY` was
+  provided in this session; Fly's existing secret is untouched.
 - No Kite/Reppo/Passport keys used for this test; settlement remains on the deployed app.
 - Generated graph A was conservative (`unsupported`) even though checks passed; we did not patch that output to `accept`. Graph B correctly did not release.
-- The deployed Tranche app still uses its current SERV v2 path unless explicitly changed later.
+- The deployed Tranche app still uses its v2 path until the Week 1 redeploy;
+  `fly.toml` now enables `SERV_GRAPH_MODE=v3` with both `gr_` ids.
 - Public `tranche-serv.fly.dev` remains on ledger self-serve + the real Kite receipt; separate from this expansion test.
 
 ## Human-gated
