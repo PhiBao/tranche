@@ -116,10 +116,22 @@ Tranche now calls the verification graph from Rust when
 - `engine_report` exposes `serv_graph_verification`, `serv_graph_policy`,
   `serv_graph_mode` (`v3`/`v2`/`off`). 31 Rust tests pass with no env.
 
-Live proof pending Fly redeploy + one seeded sample run (see
-`builder-rewards-december.md`). Do not claim live backend graph runs until
-`/api/health` shows `serv_graph_mode=v3` and a node run shows
-`engine=serv_graph_live`.
+Live-proven Dec 12, 2026 (local backend + Fly):
+
+- Local (`127.0.0.1:8091`, temp DB): `/api/health` showed
+  `serv=live`, `serv_graph_mode=v3`. Seeded `ms_reference` run:
+  review node `SERV GraphSharding: accept`, `engine=serv_graph_live`,
+  `graph_id=gr_344e990d944c1bc5`, latency 15790ms, cost $0.0316;
+  `graph_policy` advisory `final_decision=hold` (`gr_3425e03aca03a9e4`,
+  $0.0059). Final state `needs_review` (medium assurance, no Reppo token
+  locally, `ALLOW_MEDIUM_ASSURANCE=false`) — correctly held, not released.
+- Fly (`tranche-serv.fly.dev`): `SERV_API_KEY` secret set from local
+  `backend/.env` (value never printed), redeployed with ticker header
+  removed. Health: `serv=live`, `serv_graph_mode=v3`. Seeded sample
+  `sub_3307fb80107b463aaa1aee96b0bee4d7`: review `accept`,
+  `engine=serv_graph_live` (`gr_344e…`, $0.0338), policy advisory `hold`
+  (`gr_3425…`, $0.0063); final `review/medium` (Reppo sandbox on Fly —
+  no `REPPO_CREDIT_TOKEN` set). One Reppo eval was **not** consumed.
 
 ## API shape (from console guide; not live-tested here)
 
@@ -147,14 +159,14 @@ Real:
 - No `.env` needed for console testing; no secrets stored in repo.
 
 Not claimed:
-- Backend graph caller is implemented and pushed (`0f08459`), but **not yet
-  live-proven from Tranche** until Fly is redeployed (Fly login expired
-  Dec 12) and a seeded sample shows `serv_graph_live`. No `SERV_API_KEY` was
-  provided in this session; Fly's existing secret is untouched.
+- Backend graph caller is implemented (`0f08459`) and live-proven Dec 12
+  locally and on Fly (see above). `SERV_API_KEY` lives in gitignored
+  `backend/.env` locally and as a Fly secret (set from that file without
+  printing the value).
 - No Kite/Reppo/Passport keys used for this test; settlement remains on the deployed app.
 - Generated graph A was conservative (`unsupported`) even though checks passed; we did not patch that output to `accept`. Graph B correctly did not release.
-- The deployed Tranche app still uses its v2 path until the Week 1 redeploy;
-  `fly.toml` now enables `SERV_GRAPH_MODE=v3` with both `gr_` ids.
+- The deployed Tranche app now runs the v3 graph path (`fly.toml`:
+  `SERV_GRAPH_MODE=v3` + both `gr_` ids) with v2 fallback on graph error.
 - Public `tranche-serv.fly.dev` remains on ledger self-serve + the real Kite receipt; separate from this expansion test.
 
 ## Human-gated

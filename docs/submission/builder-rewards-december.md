@@ -15,7 +15,7 @@ Window: December 2026 - February 2027. Same requirements for H02 returners and n
 - [x] EC registration merged: <https://github.com/electric-capital/open-dev-data/pull/3184> (Dec 7). Work counts after merge.
 - [x] SERV Graph + Kite together: graphs `gr_344e990d944c1bc5`, `gr_3425e03aca03a9e4`; Kite Passport settlement receipt `c6ac72kq2rc4` (tx `0xe5f507…ea301`).
 - [x] **Code merge:** `0f08459` "Wire SERV Graph Sharding (v3) into Tranche with v2 fallback" on `main`, author `PhiBao <kiter0211@gmail.com>`. Backend calls `/v1/responses` with `gr_…` as model, input in `instructions`, no streaming; falls back to v2 chat on error; policy graph is advisory, Rust `decide()` stays final. 31 Rust tests pass.
-- [x] Redeploy Fly Dec 12: app recreated (`tranche-serv` was deleted; fresh volume + machine). `/api/health` shows `serv_graph_verification/policy` ids, `serv_graph_mode=off` until `SERV_API_KEY` secret is set (see Human-gated).
+- [x] Redeploy Fly Dec 12: app recreated (`tranche-serv` was deleted; fresh volume + machine), then redeployed again after setting `SERV_API_KEY` secret from local `backend/.env`. Health: `serv=live`, `serv_graph_mode=v3`. Seeded sample `sub_3307fb80107b463aaa1aee96b0bee4d7`: `engine=serv_graph_live`, decision `accept`, policy advisory `hold`; held at `review/medium` because Reppo is sandbox (no token). Ticker header removed (`5e41c74`) and verified absent on live HTML.
 - [ ] X post #1 by ~Dec 14.
 - [ ] X post #2 by ~Dec 28.
 - [ ] Monthly claim form at month end (link shared by OpenServ; payout by Jan 10).
@@ -31,7 +31,7 @@ Window: December 2026 - February 2027. Same requirements for H02 returners and n
 
 ## Still to do in December
 
-1. **Set Fly secrets, then verify live:** `fly secrets set SERV_API_KEY=...` (+ `REPPO_CREDIT_TOKEN=...`) on `tranche-serv`, wait for restart, confirm `/api/health` shows `serv=live`, `serv_graph_mode=v3`. Then run one seeded sample and confirm node `engine=serv_graph_live`. (Costs 1 Reppo eval if Reppo token is set.)
+1. **(Done Dec 12)** SERV key set + live-verified. Still open: set `REPPO_CREDIT_TOKEN` on Fly if you want live Reppo (high assurance releases); without it runs hold at medium. Reppo token was shown once at purchase — if lost, top up via `scripts/x402-credits/buy.mjs`.
 2. **X #1 by Dec 14** (draft below). **X #2 by Dec 28** (before/after + chained graphs).
 3. Week 2 (optional but planned): chain policy graph as recorded advisory live, fix Graph A conservatism (it returned `unsupported` despite passing checks), show `gr_` ids on receipt UI.
 4. Claim freeze Dec 29-31: collect commit links, X URLs, EC proof, wallet address; submit monthly form.
