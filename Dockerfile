@@ -6,7 +6,7 @@ RUN corepack enable
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN corepack prepare pnpm@11.1.1 --activate && pnpm install --frozen-lockfile
 COPY frontend ./
-RUN pnpm build
+RUN pnpm exec next build
 
 FROM rust:1-slim-bookworm AS backend
 WORKDIR /app

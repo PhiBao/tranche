@@ -691,9 +691,9 @@ pub async fn refresh_reppo(
         return Ok(Json(json!({"status": "pending"})));
     };
 
-    let assurance = if verdict.serv_engine == "serv_live" && reppo.status == "settled" {
+    let assurance = if crate::config::ServConfig::is_serv_live_engine(&verdict.serv_engine) && reppo.status == "settled" {
         "high"
-    } else if verdict.serv_engine == "serv_live" {
+    } else if crate::config::ServConfig::is_serv_live_engine(&verdict.serv_engine) {
         "medium"
     } else {
         "low"

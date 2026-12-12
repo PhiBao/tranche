@@ -22,11 +22,44 @@ pub struct ServConfig {
     pub api_key: Option<String>,
     pub base_url: String,
     pub model: String,
+    /// SERV Graph Sharding verification graph (`gr_...`). When set (and
+    /// `graph_mode` is not `off`), `judge` calls `/v1/responses` with this id
+    /// as the model first and falls back to the v2 chat path on any error.
+    pub graph_verification_id: Option<String>,
+    /// SERV Graph Sharding policy graph (`gr_...`). Advisory only: the Rust
+    /// `decide()` gate stays final. See `serv::policy_gate`.
+    pub graph_policy_id: Option<String>,
+    /// `off` | `v3` | `auto` (default `auto`). `off` forces the v2 path.
+    pub graph_mode: String,
 }
 
 impl ServConfig {
     pub fn is_live(&self) -> bool {
         self.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false)
+    }
+
+    pub fn verification_graph(&self) -> Option<&str> {
+        self.graph_verification_id
+            .as_deref()
+            .filter(|id| id.starts_with("gr_") && !id.trim().is_empty())
+    }
+
+    pub fn policy_graph(&self) -> Option<&str> {
+        self.graph_policy_id
+            .as_deref()
+            .filter(|id| id.starts_with("gr_") && !id.trim().is_empty())
+    }
+
+    pub fn graph_enabled(&self) -> bool {
+        self.is_live()
+            && self.verification_graph().is_some()
+            && self.graph_mode.trim() != "off"
+    }
+
+    /// True for both the v2 live path and the v3 graph path. Assurance and
+    /// release policy treat both as a real SERV verdict.
+    pub fn is_serv_live_engine(engine: &str) -> bool {
+        matches!(engine, "serv_live" | "serv_graph_live")
     }
 }
 
@@ -157,6 +190,9 @@ impl Config {
                     .trim_end_matches('/')
                     .to_string(),
                 model: env_or("SERV_MODEL", "gpt-5.4-mini"),
+                graph_verification_id: env_opt("SERV_GRAPH_VERIFICATION_ID"),
+                graph_policy_id: env_opt("SERV_GRAPH_POLICY_ID"),
+                graph_mode: env_or("SERV_GRAPH_MODE", "auto").to_ascii_lowercase(),
             },
             reppo: ReppoConfig {
                 mode: reppo_mode,
@@ -187,6 +223,9 @@ impl Config {
         serde_json::json!({
             "serv": if self.serv.is_live() { "live" } else { "unconfigured" },
             "serv_model": self.serv.model,
+            "serv_graph_verification": self.serv.verification_graph().map(|s| s.to_string()),
+            "serv_graph_policy": self.serv.policy_graph().map(|s| s.to_string()),
+            "serv_graph_mode": if self.serv.graph_enabled() { "v3" } else if self.serv.is_live() { "v2" } else { "off" },
             "reppo": self.reppo.label(),
             "payment_rail": self.kite.label(),
             "assurance_policy": {

@@ -44,6 +44,9 @@ export interface MilestoneSummary {
 export interface EngineReport {
   serv: "live" | "unconfigured";
   serv_model: string;
+  serv_graph_verification?: string | null;
+  serv_graph_policy?: string | null;
+  serv_graph_mode?: string;
   reppo: "live_lite" | "sandbox" | "unconfigured";
   payment_rail: "kite_passport" | "ledger";
   assurance_policy: {

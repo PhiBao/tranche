@@ -126,7 +126,13 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                         };
                         let detail = format!(
                             "SERV {}: {} — {}{}",
-                            if meta.engine == "fixture" { "fixture evaluator" } else { "Reasoning" },
+                            if meta.engine == "fixture" {
+                                "fixture evaluator"
+                            } else if meta.graph_id.is_some() {
+                                "GraphSharding"
+                            } else {
+                                "Reasoning"
+                            },
                             verdict.decision,
                             verdict.summary,
                             if over_budget { " Demo SERV budget reached; a labeled fixture verdict was used instead of a live call." } else { "" }
@@ -138,6 +144,7 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                             "reasons": verdict.reasons,
                             "engine": meta.engine,
                             "model": meta.model,
+                            "graph_id": meta.graph_id,
                             "cost_usd": meta.cost_usd,
                         });
                         serv_verdict = Some(verdict);
@@ -261,6 +268,83 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
         state.cfg.allow_medium_assurance,
         state.cfg.allow_fixture_release,
     );
+
+    // Best-effort Graph Sharding policy advisory. Recorded on the review node
+    // for audit; never overrides the Rust `decide()` result above.
+    let mut graph_policy_output: Option<Value> = None;
+    if state.cfg.serv.is_live()
+        && state.cfg.serv.policy_graph().is_some()
+        && state.cfg.serv.graph_mode != "off"
+    {
+        let packet = json!({
+            "checks": script_facts
+                .iter()
+                .map(|f| format!("{} {}: {}", f.node_id, f.status, f.detail))
+                .collect::<Vec<_>>(),
+            "verdict": {
+                "decision": serv.decision,
+                "score": serv.score,
+                "reasons": serv.reasons,
+            },
+            "assurance": assurance.as_str(),
+            "serv_engine": serv_engine,
+        });
+        match serv::policy_gate(
+            &state.cfg.serv,
+            &state.http,
+            &packet,
+            milestone.amount_cents,
+            milestone.ceiling_cents,
+            &milestone.currency,
+        )
+        .await
+        {
+            Ok((policy, meta)) => {
+                graph_policy_output = Some(json!({
+                    "engine": meta.engine,
+                    "graph_id": meta.graph_id,
+                    "model": meta.model,
+                    "final_decision": policy.final_decision,
+                    "reason": policy.reason,
+                    "checks_failed": policy.checks_failed,
+                    "within_ceiling": policy.within_ceiling,
+                    "assurance": policy.assurance,
+                    "cost_usd": meta.cost_usd,
+                    "latency_ms": meta.latency_ms,
+                }));
+            }
+            Err(error) => {
+                graph_policy_output = Some(json!({
+                    "error": error.chars().take(300).collect::<String>(),
+                }));
+            }
+        }
+    }
+    if let Some(policy_output) = &graph_policy_output {
+        let existing = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT output_json FROM node_runs WHERE submission_id = ? AND node_id = 'review'",
+        )
+        .bind(&submission.id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        let mut merged: Value = existing
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_else(|| json!({}));
+        if let Some(obj) = merged.as_object_mut() {
+            obj.insert("graph_policy".to_string(), policy_output.clone());
+        }
+        let _ = sqlx::query(
+            "UPDATE node_runs SET output_json = ? WHERE submission_id = ? AND node_id = 'review'",
+        )
+        .bind(merged.to_string())
+        .bind(&submission.id)
+        .execute(&state.pool)
+        .await;
+    }
 
     let verdict_id = format!("vd_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(
@@ -418,9 +502,10 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
 }
 
 fn compute_assurance(serv_engine: &str, reppo: &ReppoVerdict) -> Assurance {
-    if serv_engine == "serv_live" && reppo.status == "settled" {
+    let live = crate::config::ServConfig::is_serv_live_engine(serv_engine);
+    if live && reppo.status == "settled" {
         Assurance::High
-    } else if serv_engine == "serv_live" {
+    } else if live {
         Assurance::Medium
     } else {
         Assurance::Low

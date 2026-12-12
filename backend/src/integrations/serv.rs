@@ -9,6 +9,17 @@ pub struct ServMeta {
     pub model: String,
     pub cost_usd: f64,
     pub latency_ms: i64,
+    /// Set when the verdict came from a SERV Graph Sharding graph (`gr_...`).
+    pub graph_id: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PolicyVerdict {
+    pub final_decision: String,
+    pub reason: String,
+    pub checks_failed: bool,
+    pub within_ceiling: bool,
+    pub assurance: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -37,8 +48,18 @@ pub async fn judge(
                 model: "deterministic-evaluator".into(),
                 cost_usd: 0.0,
                 latency_ms: started.elapsed().as_millis() as i64,
+                graph_id: None,
             },
         ));
+    }
+
+    if cfg.graph_enabled() {
+        match judge_via_graph(cfg, http, criteria, evidence, readme_excerpt, scripts).await {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                tracing::warn!(%error, graph_id = ?cfg.verification_graph(), "SERV graph verification failed; falling back to v2 chat");
+            }
+        }
     }
 
     let system = format!(
@@ -143,6 +164,375 @@ pub async fn judge(
             model: cfg.model.clone(),
             cost_usd,
             latency_ms: started.elapsed().as_millis() as i64,
+            graph_id: None,
+        },
+    ))
+}
+
+
+/// Builds the evidence bundle the verification graph expects. Field names
+/// match the shape generation inferred in the console:
+/// `milestoneCriteria, claim, repoUrl, demoUrl, readmeUrl, readmeExcerpt,
+/// repoPublic, readmeMentionsServ, demoHttpStatus, deterministicChecks`.
+/// Pure function so the request shape is unit-testable without a key.
+pub fn build_graph_bundle(
+    criteria: &str,
+    evidence: &Evidence,
+    readme_excerpt: &str,
+    scripts: &[ScriptFact],
+) -> Value {
+    let repo_public = scripts
+        .iter()
+        .any(|f| f.node_id == "repo" && f.status == "pass");
+    let readme_mentions_serv = scripts
+        .iter()
+        .any(|f| f.node_id == "readme" && f.status == "pass");
+    let demo_http_status = scripts
+        .iter()
+        .find(|f| f.node_id == "demo")
+        .and_then(|f| parse_http_status(&f.detail))
+        .unwrap_or(0);
+    let checks: Vec<Value> = scripts
+        .iter()
+        .map(|f| json!({"name": f.node_id, "status": f.status, "detail": f.detail}))
+        .collect();
+    json!({
+        "milestoneCriteria": criteria,
+        "claim": evidence.claim.chars().take(4000).collect::<String>(),
+        "repoUrl": evidence.repo_url,
+        "demoUrl": evidence.demo_url,
+        "readmeUrl": evidence.readme_url,
+        "readmeExcerpt": readme_excerpt.chars().take(9000).collect::<String>(),
+        "repoPublic": repo_public,
+        "readmeMentionsServ": readme_mentions_serv,
+        "demoHttpStatus": demo_http_status,
+        "deterministicChecks": checks,
+    })
+}
+
+fn parse_http_status(detail: &str) -> Option<i64> {
+    let idx = detail.find("HTTP ")?;
+    let rest = &detail[idx + 5..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<i64>().ok()
+}
+
+/// Graph request body. Per the console guide: call like a model with the
+/// `gr_...` id as `model`, run input in `instructions`, no user messages, no
+/// streaming (`stream: true` returns 400, so the key is omitted entirely).
+pub fn build_graph_request(graph_id: &str, bundle: &Value) -> Value {
+    json!({
+        "model": graph_id,
+        "instructions": bundle.to_string(),
+    })
+}
+
+/// Extracts assistant text from a Responses payload. Prefers the SDK-style
+/// `output_text`, then walks `output[].content[].text`, then falls back to a
+/// chat-completions shape if a gateway returns one.
+pub fn extract_output_text(parsed: &Value) -> Option<String> {
+    if let Some(text) = parsed.get("output_text").and_then(Value::as_str) {
+        if !text.trim().is_empty() {
+            return Some(text.to_string());
+        }
+    }
+    if let Some(output) = parsed.get("output").and_then(Value::as_array) {
+        let mut parts: Vec<String> = Vec::new();
+        for item in output {
+            if let Some(content) = item.get("content").and_then(Value::as_array) {
+                for part in content {
+                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                        if !text.is_empty() {
+                            parts.push(text.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join(""));
+        }
+    }
+    parsed
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+fn normalize_graph_score(score: f64, decision: &str) -> i64 {
+    // 0.77 means 77/100; exactly 1 means 1/100 (the console run returned
+    // score 1 with decision "unsupported" — multiplying it would be a bug).
+    let scaled = if score > 0.0 && score < 1.0 {
+        score * 100.0
+    } else {
+        score
+    };
+    let _ = decision;
+    scaled.round().clamp(0.0, 100.0) as i64
+}
+
+/// Parses both graph output shapes:
+/// `{verification_packet:{checks, verdict:{decision,score,reasons}, assurance}}`
+/// and a direct `{decision, score, summary, reasons}` verdict.
+pub fn parse_graph_verdict(content: &str) -> Result<ServVerdict, String> {
+    let cleaned = content
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let start = cleaned
+        .find('{')
+        .ok_or("SERV graph output did not contain a JSON object")?;
+    let end = cleaned
+        .rfind('}')
+        .ok_or("SERV graph output did not contain a JSON object")?;
+    if end <= start {
+        return Err("SERV graph output contained malformed JSON".into());
+    }
+    let root: Value = serde_json::from_str(&cleaned[start..=end])
+        .map_err(|e| format!("SERV graph verdict schema mismatch: {e}"))?;
+
+    let packet = root
+        .get("verification_packet")
+        .or_else(|| root.get("verificationPacket"));
+    let verdict_obj: Value = packet
+        .and_then(|p| p.get("verdict"))
+        .filter(|v| v.get("decision").is_some())
+        .cloned()
+        .unwrap_or_else(|| root.clone());
+
+    let raw_decision = verdict_obj
+        .get("decision")
+        .and_then(Value::as_str)
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "revise".to_string());
+    let decision = match raw_decision.as_str() {
+        "accept" | "accepted" | "supported" | "pass" | "approve" => "accept",
+        "reject" | "rejected" | "unsupported" | "bounce" => "reject",
+        _ => "revise",
+    }
+    .to_string();
+
+    let raw_score = verdict_obj
+        .get("score")
+        .and_then(|v| match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(t) => t.parse::<f64>().ok(),
+            _ => None,
+        })
+        .or_else(|| packet.and_then(|p| p.get("score")).and_then(Value::as_f64));
+    let score = match raw_score {
+        Some(v) => normalize_graph_score(v, &decision),
+        None => match decision.as_str() {
+            "accept" => 88,
+            "reject" => 10,
+            _ => 55,
+        },
+    };
+
+    let string_list = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut reasons = string_list(verdict_obj.get("reasons"));
+    if reasons.is_empty() {
+        reasons = string_list(packet.and_then(|p| p.get("checks")));
+    }
+    if reasons.is_empty() {
+        reasons = string_list(verdict_obj.get("checks"));
+    }
+
+    let summary = verdict_obj
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            packet
+                .and_then(|p| p.get("assurance"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or_else(|| reasons.first().cloned())
+        .unwrap_or_else(|| format!("SERV graph verdict: {decision}"));
+    if reasons.is_empty() {
+        reasons.push(summary.clone());
+    }
+
+    Ok(ServVerdict {
+        decision,
+        score,
+        summary,
+        reasons,
+    })
+}
+
+pub fn parse_policy(content: &str) -> Result<PolicyVerdict, String> {
+    let cleaned = content
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let start = cleaned
+        .find('{')
+        .ok_or("SERV policy output did not contain a JSON object")?;
+    let end = cleaned
+        .rfind('}')
+        .ok_or("SERV policy output did not contain a JSON object")?;
+    if end <= start {
+        return Err("SERV policy output contained malformed JSON".into());
+    }
+    let root: Value = serde_json::from_str(&cleaned[start..=end])
+        .map_err(|e| format!("SERV policy schema mismatch: {e}"))?;
+    let raw = root
+        .get("final_decision")
+        .or_else(|| root.get("finalDecision"))
+        .and_then(Value::as_str)
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "hold".to_string());
+    let final_decision = if matches!(raw.as_str(), "release" | "bounce" | "hold" | "review") {
+        raw
+    } else {
+        "hold".to_string()
+    };
+    Ok(PolicyVerdict {
+        reason: root
+            .get("reason")
+            .or_else(|| root.get("summary"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        checks_failed: root
+            .get("checks_failed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        within_ceiling: root
+            .get("within_ceiling")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        assurance: root
+            .get("assurance")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        final_decision,
+    })
+}
+
+fn graph_usage_cost_usd(parsed: &Value) -> f64 {
+    let input = parsed
+        .pointer("/usage/input_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let output = parsed
+        .pointer("/usage/output_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    (input as f64 * 1.00 + output as f64 * 6.00) / 1_000_000.0
+}
+
+async fn call_graph(
+    cfg: &ServConfig,
+    http: &Client,
+    graph_id: &str,
+    bundle: &Value,
+) -> Result<(String, f64), String> {
+    let url = format!("{}/responses", cfg.base_url);
+    let body = build_graph_request(graph_id, bundle);
+    let response = http
+        .post(&url)
+        .bearer_auth(cfg.api_key.as_deref().unwrap_or_default())
+        .header("Content-Type", "application/json")
+        .timeout(std::time::Duration::from_secs(90))
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("SERV graph request failed: {e}"))?;
+    let status = response.status();
+    let raw = response
+        .text()
+        .await
+        .map_err(|e| format!("SERV graph response could not be read: {e}"))?;
+    if !status.is_success() {
+        let snippet = raw.chars().take(400).collect::<String>();
+        return Err(format!("SERV graph returned HTTP {status}: {snippet}"));
+    }
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("SERV graph returned invalid JSON: {e}"))?;
+    let text = extract_output_text(&parsed)
+        .ok_or_else(|| "SERV graph response did not contain output text".to_string())?;
+    Ok((text, graph_usage_cost_usd(&parsed)))
+}
+
+pub async fn judge_via_graph(
+    cfg: &ServConfig,
+    http: &Client,
+    criteria: &str,
+    evidence: &Evidence,
+    readme_excerpt: &str,
+    scripts: &[ScriptFact],
+) -> Result<(ServVerdict, ServMeta), String> {
+    let started = std::time::Instant::now();
+    let graph_id = cfg
+        .verification_graph()
+        .ok_or("SERV graph verification id is not configured")?
+        .to_string();
+    let bundle = build_graph_bundle(criteria, evidence, readme_excerpt, scripts);
+    let (text, cost_usd) = call_graph(cfg, http, &graph_id, &bundle).await?;
+    let verdict = parse_graph_verdict(&text)?;
+    Ok((
+        verdict,
+        ServMeta {
+            engine: "serv_graph_live".into(),
+            model: graph_id.clone(),
+            cost_usd,
+            latency_ms: started.elapsed().as_millis() as i64,
+            graph_id: Some(graph_id),
+        },
+    ))
+}
+
+/// Advisory policy-graph call. The Rust `decide()` gate remains final; this
+/// is recorded for audit and never moves money by itself.
+pub async fn policy_gate(
+    cfg: &ServConfig,
+    http: &Client,
+    packet: &Value,
+    amount_cents: i64,
+    ceiling_cents: i64,
+    currency: &str,
+) -> Result<(PolicyVerdict, ServMeta), String> {
+    let started = std::time::Instant::now();
+    let graph_id = cfg
+        .policy_graph()
+        .ok_or("SERV graph policy id is not configured")?
+        .to_string();
+    if !cfg.is_live() {
+        return Err("SERV API key is not configured".into());
+    }
+    let bundle = json!({
+        "verificationPacket": packet,
+        "amountCents": amount_cents,
+        "currency": currency,
+        "ceilingCents": ceiling_cents,
+    });
+    let (text, cost_usd) = call_graph(cfg, http, &graph_id, &bundle).await?;
+    let verdict = parse_policy(&text)?;
+    Ok((
+        verdict,
+        ServMeta {
+            engine: "serv_graph_live".into(),
+            model: graph_id.clone(),
+            cost_usd,
+            latency_ms: started.elapsed().as_millis() as i64,
+            graph_id: Some(graph_id),
         },
     ))
 }
@@ -296,6 +686,110 @@ mod tests {
             status: if pass { "pass" } else { "fail" }.into(),
             detail: "ok".into(),
         }]
+    }
+
+
+    fn serv_cfg(
+        api_key: Option<&str>,
+        verification: Option<&str>,
+        policy: Option<&str>,
+        mode: &str,
+    ) -> ServConfig {
+        ServConfig {
+            api_key: api_key.map(str::to_string),
+            base_url: "https://inference-api.openserv.ai/v1".into(),
+            model: "gpt-5.4-mini".into(),
+            graph_verification_id: verification.map(str::to_string),
+            graph_policy_id: policy.map(str::to_string),
+            graph_mode: mode.to_string(),
+        }
+    }
+
+    fn sample_evidence() -> Evidence {
+        Evidence {
+            repo_url: "https://github.com/PhiBao/tranche".into(),
+            demo_url: "https://tranche-serv.fly.dev".into(),
+            readme_url: "https://github.com/PhiBao/tranche/blob/main/README.md".into(),
+            claim: "The repository is public and the demo responds.".into(),
+        }
+    }
+
+    fn sample_facts() -> Vec<ScriptFact> {
+        vec![
+            ScriptFact { node_id: "repo".into(), status: "pass".into(), detail: "PhiBao/tranche is public".into() },
+            ScriptFact { node_id: "readme".into(), status: "pass".into(), detail: "README mentions serv".into() },
+            ScriptFact { node_id: "demo".into(), status: "pass".into(), detail: "Demo responded HTTP 200 with 42420 bytes.".into() },
+        ]
+    }
+
+    #[test]
+    fn graph_request_uses_instructions_and_omits_stream() {
+        let cfg = serv_cfg(Some("sk-test"), Some("gr_344e990d944c1bc5"), None, "auto");
+        let bundle = build_graph_bundle("criteria", &sample_evidence(), "readme excerpt", &sample_facts());
+        let body = build_graph_request(cfg.verification_graph().unwrap(), &bundle);
+        assert_eq!(body["model"], "gr_344e990d944c1bc5");
+        assert!(body.get("stream").is_none(), "graph calls must omit stream");
+        assert!(body.get("messages").is_none(), "graph calls must not send user messages");
+        assert!(body.get("input").is_none());
+        let instructions: Value =
+            serde_json::from_str(body["instructions"].as_str().unwrap()).unwrap();
+        assert_eq!(instructions["repoUrl"], "https://github.com/PhiBao/tranche");
+        assert_eq!(instructions["repoPublic"], true);
+        assert_eq!(instructions["readmeMentionsServ"], true);
+        assert_eq!(instructions["demoHttpStatus"], 200);
+        assert_eq!(instructions["deterministicChecks"][0]["name"], "repo");
+    }
+
+    #[test]
+    fn graph_enabled_requires_key_id_and_non_off_mode() {
+        assert!(!serv_cfg(Some("k"), Some("gr_x"), None, "off").graph_enabled());
+        assert!(!serv_cfg(None, Some("gr_x"), None, "auto").graph_enabled());
+        assert!(!serv_cfg(Some("k"), None, None, "auto").graph_enabled());
+        assert!(serv_cfg(Some("k"), Some("gr_x"), None, "auto").graph_enabled());
+        assert!(serv_cfg(Some("k"), Some("gr_x"), None, "v3").graph_enabled());
+    }
+
+    #[test]
+    fn graph_parse_supported_packet_accepts() {
+        let raw = r#"{"verification_packet":{"checks":["ok"],"verdict":{"decision":"supported","score":92,"reasons":["evidence matches"]},"assurance":"high"}}"#;
+        let v = parse_graph_verdict(raw).unwrap();
+        assert_eq!(v.decision, "accept");
+        assert_eq!(v.score, 92);
+        assert_eq!(v.reasons, vec!["evidence matches".to_string()]);
+    }
+
+    #[test]
+    fn graph_parse_unsupported_stays_reject_score_one() {
+        let raw = r#"{"verification_packet":{"checks":["ok"],"verdict":{"decision":"unsupported","score":1,"reasons":["checks passed but support not established"]},"assurance":"medium"}}"#;
+        let v = parse_graph_verdict(raw).unwrap();
+        assert_eq!(v.decision, "reject");
+        assert_eq!(v.score, 1, "score 1 means 1/100, not 100");
+    }
+
+    #[test]
+    fn graph_parse_direct_verdict_normalizes_fraction() {
+        let v = parse_graph_verdict(r#"{"decision":"accept","score":0.77,"summary":"ok","reasons":[]}"#).unwrap();
+        assert_eq!(v.decision, "accept");
+        assert_eq!(v.score, 77);
+    }
+
+    #[test]
+    fn extract_output_text_variants() {
+        let a = json!({"output_text": "hello"});
+        assert_eq!(extract_output_text(&a).as_deref(), Some("hello"));
+        let b = json!({"output":[{"content":[{"text":"hel"},{"text":"lo"}]}]});
+        assert_eq!(extract_output_text(&b).as_deref(), Some("hello"));
+        let c = json!({"choices":[{"message":{"content":"hi"}}]});
+        assert_eq!(extract_output_text(&c).as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn policy_parse_bounce() {
+        let raw = r#"{"final_decision":"bounce","reason":"unsupported","checks_failed":false,"within_ceiling":true,"assurance":"not_high"}"#;
+        let p = parse_policy(raw).unwrap();
+        assert_eq!(p.final_decision, "bounce");
+        assert!(p.within_ceiling);
+        assert!(!p.checks_failed);
     }
 
     #[test]

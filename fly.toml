@@ -16,6 +16,9 @@ primary_region = "iad"
   KITE_RECIPIENT_ADDRESS = "0xDbFe5c4d0256D2459bB216caB905999Ca41bE349"
   ALLOW_MEDIUM_ASSURANCE = "false"
   ALLOW_FIXTURE_RELEASE = "false"
+  SERV_GRAPH_VERIFICATION_ID = "gr_344e990d944c1bc5"
+  SERV_GRAPH_POLICY_ID = "gr_3425e03aca03a9e4"
+  SERV_GRAPH_MODE = "v3"
 
 [[mounts]]
   source = "tranche_data"

@@ -37,7 +37,7 @@ export function EngineStrip({ paymentRail }: { paymentRail?: string }) {
         <span className="engine-name">SERV Reasoning</span>
         <span className="engine-state">
           <Dot tone={failed ? "off" : engines ? (engines.serv === "live" ? "live" : "warn") : "warn"} />
-          {failed ? "API offline" : engines ? (engines.serv === "live" ? `live · ${engines.serv_model}` : "key required") : "checking"}
+          {failed ? "API offline" : engines ? (engines.serv_graph_mode === "v3" ? "live · graph" : engines.serv === "live" ? `live · ${engines.serv_model}` : "key required") : "checking"}
         </span>
       </div>
       <div className="engine-item">
