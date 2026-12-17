@@ -18,7 +18,7 @@ import type { Evidence, MilestoneDetail, NodeKind } from "@/lib/types";
 const kindLabel: Record<NodeKind, string> = {
   script: "Script",
   agent: "Agent · SERV",
-  external: "External · Reppo",
+  external: "External · Judge",
 };
 
 function defaultDetail(kind: NodeKind): string {
@@ -28,7 +28,7 @@ function defaultDetail(kind: NodeKind): string {
     case "agent":
       return "SERV Reasoning reviews the claim against the criteria. PromptGuard screens the evidence first.";
     case "external":
-      return "Reppo judges the verification trace independently and returns a confidence score.";
+      return "The independent judge evaluates the verification trace and returns a confidence score.";
   }
 }
 
@@ -150,18 +150,6 @@ function MilestoneInner() {
       await load(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not start verification.");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function refreshReppo() {    setBusy("refresh");
-    setActionError("");
-    try {
-      await postJSON(`/api/milestones/${id}/refresh`);
-      await load(true);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Could not refresh the Reppo verdict.");
     } finally {
       setBusy(null);
     }
@@ -563,65 +551,50 @@ function MilestoneInner() {
                   </div>
                   <div className="verdict-col">
                     <div className="verdict-head">
-                      <span>Reppo independent</span>
-                      <span>{detail.verdict.reppo.mode}</span>
+                      <span>Independent judge</span>
+                      <span>{detail.verdict.independent.mode}</span>
                     </div>
                     <div className="decision-line">
                       <span
                         className={`decision ${
-                          (detail.verdict.reppo.mode === "live_lite" || detail.verdict.reppo.mode === "live_api") &&
-                          detail.verdict.reppo.status === "settled"
-                            ? (detail.verdict.reppo.decision ?? "review")
+                          detail.verdict.independent.mode === "judge_api" &&
+                          detail.verdict.independent.status === "settled"
+                            ? (detail.verdict.independent.decision ?? "review")
                             : "advisory"
                         }`}
                       >
-                        {(detail.verdict.reppo.mode === "live_lite" || detail.verdict.reppo.mode === "live_api") &&
-                        detail.verdict.reppo.status === "settled"
-                          ? (detail.verdict.reppo.decision ?? detail.verdict.reppo.status)
+                        {detail.verdict.independent.mode === "judge_api" &&
+                        detail.verdict.independent.status === "settled"
+                          ? (detail.verdict.independent.decision ?? detail.verdict.independent.status)
                           : "advisory"}
                       </span>
                       <span className="score">
-                        {(detail.verdict.reppo.mode === "live_lite" || detail.verdict.reppo.mode === "live_api") &&
-                        detail.verdict.reppo.status === "settled" &&
-                        detail.verdict.reppo.score !== null
-                          ? `${detail.verdict.reppo.score}/100`
+                        {detail.verdict.independent.mode === "judge_api" &&
+                        detail.verdict.independent.status === "settled" &&
+                        detail.verdict.independent.score !== null
+                          ? `${detail.verdict.independent.score}/100`
                           : "not counted"}
                       </span>
                     </div>
                     <p className="verdict-summary">
-                      {detail.verdict.reppo.critique ||
+                      {detail.verdict.independent.critique ||
                         "No independent critique was returned."}
                     </p>
                     <ul className="reasons">
-                      <li>Status: {detail.verdict.reppo.status}</li>
+                      <li>Status: {detail.verdict.independent.status}</li>
                       <li>
-                        Confidence: {detail.verdict.reppo.confidence ?? "not reported"}
+                        Confidence: {detail.verdict.independent.confidence ?? "not reported"}
                       </li>
                       <li>
-                        Eval: {detail.verdict.reppo.eval_id ?? "not issued"}
+                        Eval: {detail.verdict.independent.eval_id ?? "not issued"}
                       </li>
                     </ul>
-                    {detail.verdict.reppo.mode !== "live_lite" && detail.verdict.reppo.mode !== "live_api" ? (
+                    {detail.verdict.independent.mode !== "judge_api" ? (
                       <div className="engine-note">
-                        {detail.verdict.reppo.mode === "sandbox"
-                          ? "Sandbox verdict. It is a placeholder and never gates a payment."
-                          : "Reppo is not configured. Assurance is reduced and the release policy accounts for it."}
+                        {"Independent judge is not configured. Assurance is reduced and the release policy accounts for it."}
                       </div>
                     ) : null}
-                    {detail.verdict.reppo.status === "pending" ? (
-                      <div className="engine-note">
-                        Reppo is still evaluating. The payment is held; refresh when the
-                        independent verdict lands.{" "}
-                        <button
-                          className="button small ghost"
-                          onClick={refreshReppo}
-                          disabled={busy !== null}
-                          style={{ marginTop: "8px" }}
-                        >
-                          {busy === "refresh" ? "Checking…" : "Refresh verdict"}
-                        </button>
-                      </div>
-                    ) : null}
+                    
                   </div>
                 </div>
               </section>
@@ -783,8 +756,8 @@ function MilestoneInner() {
                 </span>
               </div>
               <div className="rail-row">
-                <span>Reppo</span>
-                <span>{detail.engines.reppo}</span>
+                <span>Judge</span>
+                <span>{detail.engines.judge ?? "not configured"}</span>
               </div>
               <div className="rail-row">
                 <span>Settlement</span>

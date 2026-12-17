@@ -47,9 +47,9 @@ export interface EngineReport {
   serv_graph_verification?: string | null;
   serv_graph_policy?: string | null;
   serv_graph_mode?: string;
-  reppo: "live_lite" | "live_api" | "sandbox" | "unconfigured";
-  reppo_live_min_usd?: number;
-  reppo_daily_budget_usd?: number;
+  judge?: string;
+  judge_model?: string;
+  judge_provider?: string | null;
   payment_rail: "kite_passport" | "ledger";
   assurance_policy: {
     medium_may_release: boolean;
@@ -90,7 +90,7 @@ export interface VerdictView {
     reasons: string[];
     engine: string;
   };
-  reppo: {
+  independent: {
     eval_id: string | null;
     status: string;
     score: number | null;
@@ -98,6 +98,7 @@ export interface VerdictView {
     confidence: string | null;
     critique: string | null;
     mode: string;
+    cost_usd?: number;
   };
   final_decision: "release" | "review" | "bounce";
   assurance: "high" | "medium" | "low";

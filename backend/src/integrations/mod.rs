@@ -1,3 +1,3 @@
 pub mod github;
-pub mod reppo;
+pub mod judge;
 pub mod serv;

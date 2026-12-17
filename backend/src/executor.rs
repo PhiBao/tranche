@@ -1,8 +1,8 @@
 use crate::domain::{
-    compile_criteria, AcceptanceGraph, Assurance, Evidence, FinalDecision, NodeKind, ReppoVerdict,
-    ServVerdict,
+    compile_criteria, AcceptanceGraph, Assurance, Evidence, FinalDecision, IndependentVerdict,
+    NodeKind, ServVerdict,
 };
-use crate::integrations::{github, reppo, serv};
+use crate::integrations::{github, judge, serv};
 use crate::payments;
 use crate::store;
 use crate::AppState;
@@ -63,7 +63,7 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
     // Raw Graph A packet, chained verbatim into Graph B below.
     let mut serv_verification_packet: Option<Value> = None;
     let mut serv_graph_id: Option<String> = None;
-    let mut reppo_verdict: Option<ReppoVerdict> = None;
+    let mut independent_verdict: Option<IndependentVerdict> = None;
 
     for node in &graph.nodes {
         mark_running(&state, &submission.id, &node.id).await?;
@@ -187,7 +187,7 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                     }
                 }
             }
-            (NodeKind::External, Some("reppo_eval")) => {
+            (NodeKind::External, Some("reppo_eval" | "judge_eval")) => {
                 let trace = serde_json::to_string_pretty(&json!({
                     "milestone": milestone.title,
                     "claim": evidence.claim,
@@ -198,49 +198,47 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                     "evidence_hash": submission.evidence_hash,
                 }))
                 .unwrap_or_default();
-                // Daily Reppo budget breaker: count live eval attempts in the
-                // last 24h (node_runs rows for the independent node). Sandbox/
-                // unconfigured runs also count, which is conservative.
-                let since_reppo =
+                // Daily judge budget breaker: count independent-node attempts
+                // in the last 24h (conservative across providers).
+                let since_judge =
                     (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
-                let live_evals_last_day: i64 = sqlx::query_scalar(
+                let evals_last_day: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM node_runs WHERE node_id = 'independent' AND created_at >= ?",
                 )
-                .bind(&since_reppo)
+                .bind(&since_judge)
                 .fetch_one(&state.pool)
                 .await
                 .unwrap_or(0);
-                let verdict = reppo::evaluate(
-                    &state.cfg.reppo,
+                let verdict = judge::evaluate(
+                    &state.cfg.judge,
                     &state.http,
-                    &milestone.title,
                     &milestone.criteria,
                     &trace,
-                    milestone.amount_cents,
-                    live_evals_last_day,
+                    evals_last_day,
                 )
                 .await;
-                let status = match verdict.status.as_str() {
-                    "settled" if verdict.accepted_live() => "pass",
-                    "settled" if verdict.rejected() => "fail",
-                    "sandbox" => "warn",
-                    "unavailable" | "error" | "pending" => "warn",
-                    _ => "warn",
+                let status = if verdict.is_settled_accept() {
+                    "pass"
+                } else if verdict.is_settled_reject() {
+                    "fail"
+                } else {
+                    "warn"
                 };
                 let detail = match &verdict.critique {
                     Some(critique) if !critique.is_empty() => format!(
-                        "Reppo {} ({}) — {}",
+                        "Judge {} ({}) — {}",
                         verdict.status, verdict.mode, critique
                     ),
-                    _ => format!("Reppo {} ({})", verdict.status, verdict.mode),
+                    _ => format!("Judge {} ({})", verdict.status, verdict.mode),
                 };
                 let output = serde_json::to_value(&verdict).ok();
-                reppo_verdict = Some(verdict);
+                let judge_cost = verdict.cost_usd;
+                independent_verdict = Some(verdict);
                 NodeOutcome {
                     status,
                     detail,
-                    evidence_url: Some("https://reppo.xyz/evaluation-api".into()),
-                    cost_usd: 0.0,
+                    evidence_url: Some("https://platform.fortytwo.network".into()),
+                    cost_usd: judge_cost,
                     latency_ms: started.elapsed().as_millis() as i64,
                     output,
                 }
@@ -273,15 +271,15 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
         summary: "No reasoning verdict was produced.".into(),
         reasons: vec!["The Agent node did not run.".into()],
     });
-    let reppo = reppo_verdict.unwrap_or_else(|| {
-        ReppoVerdict::unavailable("unconfigured", "No independent verdict was produced.")
+    let independent = independent_verdict.unwrap_or_else(|| {
+        IndependentVerdict::unavailable("judge_api", "No independent verdict was produced.")
     });
 
-    let assurance = compute_assurance(&serv_engine, &reppo);
+    let assurance = compute_assurance(&serv_engine, &independent);
     let final_decision = decide(
         scripts_all_pass,
         serv.normalized_decision(),
-        &reppo,
+        &independent,
         assurance,
         milestone.amount_cents,
         milestone.ceiling_cents,
@@ -328,12 +326,12 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                 "graph_id": serv_graph_id,
                 "reasons": serv.reasons,
             },
-            "reppo": {
-                "mode": reppo.mode,
-                "status": reppo.status,
-                "decision": reppo.decision,
-                "score": reppo.score,
-                "confidence": reppo.confidence,
+            "independent": {
+                "mode": independent.mode,
+                "status": independent.status,
+                "decision": independent.decision,
+                "score": independent.score,
+                "confidence": independent.confidence,
             },
             "assurance": assurance.as_str(),
         });
@@ -416,13 +414,13 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
     .bind(&serv.summary)
     .bind(serde_json::to_string(&serv.reasons).unwrap_or_else(|_| "[]".into()))
     .bind(&serv_engine)
-    .bind(reppo.eval_id.as_deref())
-    .bind(&reppo.status)
-    .bind(reppo.score)
-    .bind(reppo.decision.as_deref())
-    .bind(reppo.confidence.as_deref())
-    .bind(reppo.critique.as_deref())
-    .bind(&reppo.mode)
+    .bind(independent.eval_id.as_deref())
+    .bind(&independent.status)
+    .bind(independent.score)
+    .bind(independent.decision.as_deref())
+    .bind(independent.confidence.as_deref())
+    .bind(independent.critique.as_deref())
+    .bind(&independent.mode)
     .bind(final_decision.as_str())
     .bind(assurance.as_str())
     .bind(chrono::Utc::now().to_rfc3339())
@@ -556,9 +554,11 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn compute_assurance(serv_engine: &str, reppo: &ReppoVerdict) -> Assurance {
+fn compute_assurance(serv_engine: &str, independent: &IndependentVerdict) -> Assurance {
     let live = crate::config::ServConfig::is_serv_live_engine(serv_engine);
-    if live && reppo.status == "settled" {
+    // High = SERV (graph or v2) live AND the independent judge settled.
+    // Two different providers must agree; either one alone is medium.
+    if live && independent.status == "settled" {
         Assurance::High
     } else if live {
         Assurance::Medium
@@ -571,7 +571,7 @@ fn compute_assurance(serv_engine: &str, reppo: &ReppoVerdict) -> Assurance {
 fn decide(
     scripts_all_pass: bool,
     serv: FinalDecision,
-    reppo: &ReppoVerdict,
+    independent: &IndependentVerdict,
     assurance: Assurance,
     amount_cents: i64,
     ceiling_cents: i64,
@@ -581,18 +581,18 @@ fn decide(
     if !scripts_all_pass || serv == FinalDecision::Bounce {
         return FinalDecision::Bounce;
     }
-    if reppo.rejected() {
-        return FinalDecision::Bounce;
+    // Unsettled independent verdict is not evidence: hold for a human.
+    if independent.status != "settled" {
+        return FinalDecision::Review;
     }
-    // When live Reppo is configured, an unsettled verdict is not evidence.
-    // Hold the release for a human instead of auto-releasing on SERV alone.
-    if matches!(reppo.mode.as_str(), "live_lite" | "live_api") && reppo.status != "settled" {
+    // Single-model judge reject holds for a human instead of bouncing
+    // outright (script failures above already bounce).
+    if independent.is_settled_reject() {
         return FinalDecision::Review;
     }
     if serv == FinalDecision::Review {
         return FinalDecision::Review;
     }
-    // serv accepted; enforce assurance policy.
     match assurance {
         Assurance::High => {}
         Assurance::Medium if allow_medium => {}
@@ -1195,15 +1195,16 @@ fn milestone_repo_url(url: &str) -> String {
 mod tests {
     use super::*;
 
-    fn reppo(mode: &str, decision: Option<&str>) -> ReppoVerdict {
-        ReppoVerdict {
+    fn judge(mode: &str, decision: Option<&str>) -> IndependentVerdict {
+        IndependentVerdict {
             eval_id: None,
-            status: if mode == "live_lite" { "settled" } else { "sandbox" }.into(),
+            status: if mode == "judge_api" { "settled" } else { "unavailable" }.into(),
             score: Some(90),
             decision: decision.map(str::to_string),
             confidence: Some("high".into()),
             critique: None,
             mode: mode.into(),
+            cost_usd: 0.0,
         }
     }
 
@@ -1212,7 +1213,7 @@ mod tests {
         let decision = decide(
             true,
             FinalDecision::Release,
-            &reppo("live_lite", Some("accept")),
+            &judge("judge_api", Some("accept")),
             Assurance::High,
             5_000,
             10_000,
@@ -1227,7 +1228,7 @@ mod tests {
         let decision = decide(
             false,
             FinalDecision::Release,
-            &reppo("live_lite", Some("accept")),
+            &judge("judge_api", Some("accept")),
             Assurance::High,
             5_000,
             10_000,
@@ -1242,7 +1243,7 @@ mod tests {
         let decision = decide(
             true,
             FinalDecision::Release,
-            &reppo("live_lite", Some("accept")),
+            &judge("judge_api", Some("accept")),
             Assurance::High,
             50_000,
             10_000,
@@ -1257,7 +1258,7 @@ mod tests {
         let decision = decide(
             true,
             FinalDecision::Release,
-            &reppo("sandbox", Some("revise")),
+            &judge("sandbox", Some("revise")),
             Assurance::Low,
             5_000,
             10_000,
@@ -1299,12 +1300,12 @@ mod tests {
 
     #[test]
     fn live_pending_verdict_holds_release() {
-        let mut reppo = reppo("live_lite", Some("accept"));
-        reppo.status = "pending".into();
+        let mut judge_v = judge("judge_api", Some("accept"));
+        judge_v.status = "pending".into();
         let decision = decide(
             true,
             FinalDecision::Release,
-            &reppo,
+            &judge_v,
             Assurance::Medium,
             5_000,
             10_000,
@@ -1315,17 +1316,35 @@ mod tests {
     }
 
     #[test]
-    fn live_reject_bounces_even_after_accept() {
+    fn cheap_judge_reject_holds_instead_of_bouncing() {
+        let mut judge = judge("judge_api", Some("reject"));
+        judge.mode = "judge_api".into();
+        let decision = decide(true, FinalDecision::Release, &judge, Assurance::Medium, 5_000, 10_000, true, false);
+        assert_eq!(decision, FinalDecision::Review);
+    }
+
+    #[test]
+    fn cheap_judge_accept_releases_only_at_medium_when_allowed() {
+        let mut judge = judge("judge_api", Some("accept"));
+        judge.mode = "judge_api".into();
+        let held = decide(true, FinalDecision::Release, &judge, Assurance::Medium, 5_000, 10_000, false, false);
+        assert_eq!(held, FinalDecision::Review);
+        let released = decide(true, FinalDecision::Release, &judge, Assurance::Medium, 5_000, 10_000, true, false);
+        assert_eq!(released, FinalDecision::Release);
+    }
+
+    #[test]
+    fn judge_reject_holds_for_human_even_after_serv_accept() {
         let decision = decide(
             true,
             FinalDecision::Release,
-            &reppo("live_lite", Some("reject")),
+            &judge("judge_api", Some("reject")),
             Assurance::High,
             5_000,
             10_000,
             true,
             false,
         );
-        assert_eq!(decision, FinalDecision::Bounce);
+        assert_eq!(decision, FinalDecision::Review);
     }
 }

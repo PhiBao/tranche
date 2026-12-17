@@ -38,7 +38,7 @@ export default function HomePage() {
             <p className="hero-copy">
               Tranche turns a milestone rubric into an executable acceptance
               graph. Evidence is checked in code, judged by SERV Reasoning, and
-              reviewed independently by Reppo. Kite moves the money — only after
+              reviewed by an independent judge. Kite moves the money — only after
               every gate passes.
             </p>
             <div className="hero-actions">
@@ -72,7 +72,7 @@ export default function HomePage() {
             <DossierNode index="03" label="Live demo responds" status="passed" />
             <DossierNode index="04" label="Claim safety screen" status="passed" />
             <DossierNode index="05" label="SERV acceptance review" status="accept" />
-            <DossierNode index="06" label="Reppo independent verdict" status="accept" />
+            <DossierNode index="06" label="Independent judge verdict" status="accept" />
             <div className="dossier-stamp">
               <Stamp tone="green">Released</Stamp>
             </div>
@@ -133,10 +133,10 @@ export default function HomePage() {
               <span className="num">03</span>
               <span className="what">Independent verdict</span>
               <span className="how">
-                Reppo evaluates the trace with independent judges and returns a
+                An independent judge evaluates the trace and returns a
                 score, confidence, and written critiques.
               </span>
-              <span className="who">Reppo</span>
+              <span className="who">Judge</span>
             </div>
             <div className="layer">
               <span className="num">04</span>
@@ -163,7 +163,7 @@ export default function HomePage() {
           </p>
 
           <div className="anatomy">
-            <div className="flow" role="img" aria-label="Acceptance flow: evidence, script checks, SERV review, Reppo verdict, policy gate, Kite payment">
+            <div className="flow" role="img" aria-label="Acceptance flow: evidence, script checks, SERV review, independent verdict, policy gate, Kite payment">
               <div className="flow-step">
                 <div className="k">Input</div>
                 <div className="t">Evidence</div>
@@ -182,7 +182,7 @@ export default function HomePage() {
               <div className="flow-step">
                 <div className="k">External</div>
                 <div className="t">Independent review</div>
-                <div className="d">Reppo judges the trace and returns confidence.</div>
+                <div className="d">Independent judge returns confidence.</div>
               </div>
               <div className="flow-step gate">
                 <div className="k">Policy</div>
@@ -228,7 +228,7 @@ export default function HomePage() {
                 <li>The demo URL returned 404. The evidence does not exist.</li>
                 <li>The claim states 9,000 users; no artifact supports the number.</li>
                 <li>SERV: reject — the evidence contradicts the claim.</li>
-                <li>Reppo: reject — the independent verdict agrees.</li>
+                <li>Judge: reject — the independent verdict agrees.</li>
                 <li>Payment: 0.00 USDC moved. The receipt shows why.</li>
               </ul>
             </div>
@@ -244,7 +244,7 @@ export default function HomePage() {
                 <li>The repository resolves to a public commit.</li>
                 <li>The README documents the required SERV integration.</li>
                 <li>The live demo responds with HTTP 200.</li>
-                <li>SERV: accept. Reppo: accept, high confidence.</li>
+                <li>SERV: accept. Independent judge: accept.</li>
                 <li>Within the auto-release ceiling. Kite settles 250.00 USDC.</li>
               </ul>
             </div>
@@ -307,7 +307,7 @@ export default function HomePage() {
           <EngineStrip />
           <div className="anatomy-notes" style={{ marginTop: "16px" }}>
             <span>SERV: inference-api.openserv.ai</span>
-            <span>Reppo: eval.reppo.xyz</span>
+            <span>Judge: platform.fortytwo.network</span>
             <span>Kite: Agent Passport</span>
             <span>GitHub: public repo checks</span>
           </div>

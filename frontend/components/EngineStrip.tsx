@@ -41,31 +41,23 @@ export function EngineStrip({ paymentRail }: { paymentRail?: string }) {
         </span>
       </div>
       <div className="engine-item">
-        <span className="engine-name">Reppo Eval</span>
+        <span className="engine-name">Independent judge</span>
         <span className="engine-state">
           <Dot
             tone={
               failed
                 ? "off"
                 : engines
-                  ? (engines.reppo === "live_lite" || engines.reppo === "live_api")
-                    ? "live"
-                    : engines.reppo === "sandbox"
-                      ? "warn"
-                      : "warn"
+                  ? engines.judge === "live_api" ? "live" : "warn"
                   : "warn"
             }
           />
           {failed
             ? "API offline"
             : engines
-              ? engines.reppo === "live_lite"
-                ? "live · x402 credits"
-                : engines.reppo === "live_api"
-                  ? "live · api key"
-                : engines.reppo === "sandbox"
-                  ? "sandbox verdict"
-                  : "not configured"
+              ? engines.judge === "live_api"
+                ? `live · ${engines.judge_model ?? "judge"}`
+                : "not configured"
               : "checking"}
         </span>
       </div>

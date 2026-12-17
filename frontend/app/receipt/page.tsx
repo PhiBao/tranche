@@ -339,39 +339,39 @@ function ReceiptInner() {
                   })()}
                 <div className="verdict-col">
                   <div className="verdict-head">
-                    <span>Reppo independent</span>
-                    <span>{data.verdict?.reppo.mode ?? "not run"}</span>
+                    <span>Independent judge</span>
+                    <span>{data.verdict?.independent.mode ?? "not run"}</span>
                   </div>
                   <div className="decision-line">
                     <span
                       className={`decision ${
-                        (data.verdict?.reppo.mode === "live_lite" || data.verdict?.reppo.mode === "live_api") &&
-                        data.verdict?.reppo.status === "settled"
-                          ? (data.verdict?.reppo.decision ?? "review")
+                        data.verdict?.independent.mode === "judge_api" &&
+                        data.verdict?.independent.status === "settled"
+                          ? (data.verdict?.independent.decision ?? "review")
                           : "advisory"
                       }`}
                     >
-                      {(data.verdict?.reppo.mode === "live_lite" || data.verdict?.reppo.mode === "live_api") &&
-                      data.verdict?.reppo.status === "settled"
-                        ? (data.verdict?.reppo.decision ?? data.verdict?.reppo.status)
+                      {data.verdict?.independent.mode === "judge_api" &&
+                      data.verdict?.independent.status === "settled"
+                        ? (data.verdict?.independent.decision ?? data.verdict?.independent.status)
                         : "advisory"}
                     </span>
                     <span className="score">
-                      {(data.verdict?.reppo.mode === "live_lite" || data.verdict?.reppo.mode === "live_api") &&
-                      data.verdict?.reppo.status === "settled" &&
-                      data.verdict?.reppo.score !== null &&
-                      data.verdict?.reppo.score !== undefined
-                        ? `${data.verdict.reppo.score}/100`
+                      {data.verdict?.independent.mode === "judge_api" &&
+                      data.verdict?.independent.status === "settled" &&
+                      data.verdict?.independent.score !== null &&
+                      data.verdict?.independent.score !== undefined
+                        ? `${data.verdict.independent.score}/100`
                         : "not counted"}
                     </span>
                   </div>
                   <p className="verdict-summary">
-                    {data.verdict?.reppo.critique ?? "No independent critique was returned."}
+                    {data.verdict?.independent.critique ?? "No independent critique was returned."}
                   </p>
                   <ul className="reasons">
-                    <li>Status: {data.verdict?.reppo.status ?? "not run"}</li>
-                    <li>Confidence: {data.verdict?.reppo.confidence ?? "not reported"}</li>
-                    <li>Eval: {data.verdict?.reppo.eval_id ?? "not issued"}</li>
+                    <li>Status: {data.verdict?.independent.status ?? "not run"}</li>
+                    <li>Confidence: {data.verdict?.independent.confidence ?? "not reported"}</li>
+                    <li>Eval: {data.verdict?.independent.eval_id ?? "not issued"}</li>
                   </ul>
                 </div>
               </div>
@@ -412,10 +412,9 @@ function ReceiptInner() {
             <footer className="receipt-foot">
               <p className="receipt-note">
                 This receipt records an acceptance decision. Script nodes ran as
-                deterministic code. The reasoning verdict was produced by SERV
-                Reasoning. The independent verdict was requested from Reppo. The
-                release policy is enforced in Rust and is not controlled by the
-                model. Evidence is identified by SHA-256. Engine modes and the
+                deterministic code. The reasoning verdict was produced by SERV Reasoning. The independent
+                verdict was requested from the configured judge provider. The release
+                policy is enforced in Rust and is not controlled by the model. Evidence is identified by SHA-256. Engine modes and the
                 payment rail are labeled exactly as configured at verification
                 time.
               </p>

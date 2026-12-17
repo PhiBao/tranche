@@ -20,7 +20,7 @@ interface Preview {
 const kindLabel: Record<string, string> = {
   script: "Script · code",
   agent: "Agent · SERV",
-  external: "External · Reppo",
+  external: "External · Judge",
 };
 
 export default function NewMilestonePage() {
@@ -175,7 +175,7 @@ export default function NewMilestonePage() {
                   style={{ minHeight: "130px" }}
                 />
                 <div className="hint">
-                  The compiler looks for required terms (SERV, Kite, Reppo,
+                  The compiler looks for required terms (SERV, Kite, judge,
                   Dolphin), repository and demo checks, and optional commit
                   recency. Every generated node is visible on the milestone page.
                 </div>

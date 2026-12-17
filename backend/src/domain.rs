@@ -179,7 +179,7 @@ pub fn compile_criteria(criteria: &str) -> AcceptanceGraph {
             id: "independent".into(),
             kind: NodeKind::External,
             label: "Independent verdict".into(),
-            check: Some("reppo_eval".into()),
+            check: Some("judge_eval".into()),
             tokens: vec![],
             hint: None,
         },
@@ -306,8 +306,11 @@ impl ServVerdict {
     }
 }
 
+/// Second-opinion verdict from the independent judge provider.
+/// Stored in the legacy `reppo_*` verdict columns for receipt compatibility;
+/// new runs always use `mode = "judge_api"`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReppoVerdict {
+pub struct IndependentVerdict {
     pub eval_id: Option<String>,
     pub status: String,
     pub score: Option<i64>,
@@ -315,9 +318,10 @@ pub struct ReppoVerdict {
     pub confidence: Option<String>,
     pub critique: Option<String>,
     pub mode: String,
+    pub cost_usd: f64,
 }
 
-impl ReppoVerdict {
+impl IndependentVerdict {
     pub fn unavailable(mode: &str, reason: &str) -> Self {
         Self {
             eval_id: None,
@@ -327,24 +331,26 @@ impl ReppoVerdict {
             confidence: None,
             critique: Some(reason.into()),
             mode: mode.into(),
+            cost_usd: 0.0,
         }
     }
 
-    pub fn rejected(&self) -> bool {
-        matches!(self.mode.as_str(), "live_lite" | "live_api")
-            && self
-                .decision
-                .as_deref()
-                .map(|d| d.eq_ignore_ascii_case("reject"))
-                .unwrap_or(false)
-    }
-
-    pub fn accepted_live(&self) -> bool {
-        matches!(self.mode.as_str(), "live_lite" | "live_api")
+    /// Legacy Reppo panel modes (pre-purge rows) plus the current judge.
+    pub fn is_settled_accept(&self) -> bool {
+        self.status == "settled"
             && self
                 .decision
                 .as_deref()
                 .map(|d| d.eq_ignore_ascii_case("accept"))
+                .unwrap_or(false)
+    }
+
+    pub fn is_settled_reject(&self) -> bool {
+        self.status == "settled"
+            && self
+                .decision
+                .as_deref()
+                .map(|d| d.eq_ignore_ascii_case("reject"))
                 .unwrap_or(false)
     }
 }

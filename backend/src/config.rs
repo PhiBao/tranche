@@ -8,7 +8,7 @@ pub struct Config {
     pub public_base_url: String,
     pub frontend_dir: Option<PathBuf>,
     pub serv: ServConfig,
-    pub reppo: ReppoConfig,
+    pub judge: JudgeConfig,
     pub kite: KiteConfig,
     pub github_token: Option<String>,
     pub operator_token: Option<String>,
@@ -63,40 +63,34 @@ impl ServConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReppoMode {
-    LiveLite,
-    LiveApi,
-    Sandbox,
-    Unconfigured,
-}
-
+/// Cheap single-model second-opinion judge (OpenAI-compatible chat API).
+/// Defaults target FortyTwo Network; point JUDGE_BASE_URL/JUDGE_MODEL at
+/// Nebius TokenFactory, NEAR AI, or Ollama Cloud to switch providers.
 #[derive(Clone, Debug)]
-pub struct ReppoConfig {
-    pub mode: ReppoMode,
+pub struct JudgeConfig {
     pub api_key: Option<String>,
-    pub credit_token: Option<String>,
     pub base_url: String,
-    /// Only spend prepaid credits on tranches at/above this amount (cents).
-    /// Smaller tranches get the labeled sandbox advisory. Default $50.
-    pub live_min_amount_cents: i64,
-    /// Daily Reppo spend cap (USD, last 24h). At $0.22/eval default $2.00
-    /// allows ~9 live evals/day before downgrading to sandbox.
+    pub model: String,
     pub daily_budget_usd: f64,
 }
 
-impl ReppoConfig {
-    pub fn label(&self) -> &'static str {
-        match self.mode {
-            ReppoMode::LiveLite => "live_lite",
-            ReppoMode::LiveApi => "live_api",
-            ReppoMode::Sandbox => "sandbox",
-            ReppoMode::Unconfigured => "unconfigured",
-        }
+impl JudgeConfig {
+    pub fn is_live(&self) -> bool {
+        self.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false)
     }
 
-    pub fn is_live(&self) -> bool {
-        matches!(self.mode, ReppoMode::LiveLite | ReppoMode::LiveApi)
+    pub fn provider_label(&self) -> String {
+        if self.base_url.contains("fortytwo") {
+            "fortytwo".to_string()
+        } else if self.base_url.contains("near.ai") {
+            "near-ai".to_string()
+        } else if self.base_url.contains("nebius") {
+            "nebius".to_string()
+        } else if self.base_url.contains("ollama") {
+            "ollama".to_string()
+        } else {
+            "judge-api".to_string()
+        }
     }
 }
 
@@ -146,40 +140,6 @@ impl Config {
     pub fn from_env() -> Self {
         let _ = dotenvy::dotenv();
 
-        let reppo_api_key = env_opt("REPPO_API_KEY");
-        let reppo_credit_token = env_opt("REPPO_CREDIT_TOKEN");
-        let requested = env_or("REPPO_MODE", "auto").to_ascii_lowercase();
-
-        let reppo_mode = match requested.as_str() {
-            "live" | "live_lite" => {
-                if reppo_credit_token.is_some() {
-                    ReppoMode::LiveLite
-                } else if reppo_api_key.is_some() {
-                    ReppoMode::LiveApi
-                } else {
-                    ReppoMode::Sandbox
-                }
-            }
-            "live_api" | "api" => {
-                if reppo_api_key.is_some() {
-                    ReppoMode::LiveApi
-                } else {
-                    ReppoMode::Sandbox
-                }
-            }
-            "sandbox" => ReppoMode::Sandbox,
-            "off" | "unconfigured" | "none" => ReppoMode::Unconfigured,
-            _ => {
-                if reppo_credit_token.is_some() {
-                    ReppoMode::LiveLite
-                } else if reppo_api_key.is_some() {
-                    ReppoMode::LiveApi
-                } else {
-                    ReppoMode::Unconfigured
-                }
-            }
-        };
-
         let kite_requested = env_or("KITE_MODE", "ledger").to_ascii_lowercase();
         let kite_mode = if kite_requested == "passport" {
             KiteMode::Passport
@@ -209,19 +169,15 @@ impl Config {
                 graph_policy_id: env_opt("SERV_GRAPH_POLICY_ID"),
                 graph_mode: env_or("SERV_GRAPH_MODE", "auto").to_ascii_lowercase(),
             },
-            reppo: ReppoConfig {
-                mode: reppo_mode,
-                api_key: reppo_api_key,
-                credit_token: reppo_credit_token,
-                base_url: env_or("REPPO_BASE_URL", "https://eval.reppo.xyz")
+            judge: JudgeConfig {
+                api_key: env_opt("JUDGE_API_KEY").or_else(|| env_opt("FORTYTWO_API_KEY")),
+                base_url: env_or("JUDGE_BASE_URL", "https://api.fortytwo.network/v1")
                     .trim_end_matches('/')
                     .to_string(),
-                live_min_amount_cents: env_or("REPPO_LIVE_MIN_AMOUNT_CENTS", "5000")
+                model: env_or("JUDGE_MODEL", "deepseek/deepseek-v4.1-flash-1017"),
+                daily_budget_usd: env_or("JUDGE_DAILY_BUDGET_USD", "1.0")
                     .parse()
-                    .unwrap_or(5000),
-                daily_budget_usd: env_or("REPPO_DAILY_BUDGET_USD", "2.0")
-                    .parse()
-                    .unwrap_or(2.0),
+                    .unwrap_or(1.0),
             },
             kite: KiteConfig {
                 mode: kite_mode,
@@ -247,9 +203,9 @@ impl Config {
             "serv_graph_verification": self.serv.verification_graph().map(|s| s.to_string()),
             "serv_graph_policy": self.serv.policy_graph().map(|s| s.to_string()),
             "serv_graph_mode": if self.serv.graph_enabled() { "v3" } else if self.serv.is_live() { "v2" } else { "off" },
-            "reppo": self.reppo.label(),
-            "reppo_live_min_usd": self.reppo.live_min_amount_cents as f64 / 100.0,
-            "reppo_daily_budget_usd": self.reppo.daily_budget_usd,
+            "judge": if self.judge.is_live() { "live_api" } else { "unconfigured" },
+            "judge_model": self.judge.model,
+            "judge_provider": if self.judge.is_live() { Some(self.judge.provider_label()) } else { None },
             "payment_rail": self.kite.label(),
             "assurance_policy": {
                 "medium_may_release": self.allow_medium_assurance,

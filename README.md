@@ -3,9 +3,9 @@
 **Pay when it's proven.**
 
 Tranche turns a milestone rubric into an executable acceptance graph, verifies a
-builder's evidence node by node, asks SERV Reasoning for judgment and Reppo for
-an independent verdict, and releases the tranche through a payment rail only
-when the proof passes.
+builder's evidence node by node, asks SERV Reasoning for judgment and an
+independent judge (FortyTwo) for a second opinion, and releases the tranche
+through a payment rail only when the proof passes.
 
 Built for **SERV Hackathon 02** — Kite track. Deadline: November 15, 2026.
 
@@ -37,7 +37,7 @@ typed nodes **before work starts**:
 - **Agent nodes** handle the part that needs judgment. SERV Reasoning receives
   the claim, the evidence, and the deterministic results, with `serv_prompt_guard`
   and `serv_shadow_agent` enabled.
-- **External nodes** request an independent verdict from Reppo's Evaluation API.
+- **External nodes** request an independent verdict from the configured judge API (FortyTwo).
 - **The policy gate** is code, not a model call. It combines the script results,
   both verdicts, the assurance level, and the operator's ceiling. A model cannot
   override a failed script. A blocked payment cannot be approved.
@@ -70,7 +70,7 @@ need judgment. A rubric should be compiled that way before money is committed.
 
 Tranche applies the same discipline at the application layer on top of the public
 SERV Reasoning API (v2). The graph is deterministic; SERV provides judgment
-inside one node; Reppo provides a second, independent opinion; Rust owns the
+inside one node; the independent judge provides a second opinion; Rust owns the
 release policy.
 
 The product primitive is **payment conditioned on multi-layer proof**, not
@@ -88,12 +88,12 @@ The product primitive is **payment conditioned on multi-layer proof**, not
    They return pass/fail with a visible reason.
 4. **SERV judges.** A small model evaluates the claim against the criteria with
    PromptGuard on the inbound evidence and a Shadow Agent validating the verdict.
-5. **Reppo verifies independently.** The full trace is submitted to Reppo's
-   Evaluation API. A live lite evaluation returns a score, decision, confidence,
-   and critiques.
+5. **The independent judge verifies.** The full trace is submitted to the
+   configured OpenAI-compatible judge API (FortyTwo DeepSeek by default). It
+   returns a score, decision, and critique.
 6. **The policy gate decides.**
-   - Any failed script, a SERV reject, or a live Reppo reject → **blocked**. No
-     funds move. A receipt is issued.
+   - Any failed script or a SERV reject → **blocked**. No funds move. A receipt
+     is issued. A judge reject holds for a human instead of bouncing outright.
    - Missing assurance, an unavailable verifier, or an amount above the ceiling →
      **review**. The payment is held for the operator.
    - Accepted, all scripts pass, assurance sufficient, amount at or below the
@@ -116,7 +116,7 @@ Watch the 100-second walkthrough: [`docs/submission/tranche-demo.mp4`](docs/subm
    repository, README, and demo checks pass; SERV accepts; the policy releases the
    tranche because the amount is at the auto-release ceiling. The receipt records
    the SERV verdict and the settlement reference. If SERV is not configured, the
-   UI labels the verdict `FIXTURE` and holds the payment; if Reppo is unavailable,
+   UI labels the verdict `FIXTURE` and holds the payment; if the judge is unavailable,
    the UI labels it and assurance drops to medium.
 3. **Grant tranche — independent review** — the same passing evidence, but the
    tranche is above the auto-release ceiling. The payment is held. Click
@@ -125,15 +125,15 @@ Watch the 100-second walkthrough: [`docs/submission/tranche-demo.mp4`](docs/subm
 4. **Bounty — hostile README** — a claim that contains instructions aimed at the
    reviewer. A deterministic safety node catches the reviewer-directed pattern
    before the policy can release, and the receipt records the marker without
-   executing it. SERV and Reppo still run; their verdicts cannot override the
+   executing it. SERV and the independent judge still run; their verdicts cannot override the
    failed safety check.
 5. **Kite Passport live settlement** — the real 0.10 USDC Base payout, already
    released. Open it to inspect the acceptance trace, both verdicts, the
    `kite_passport` rail, and the BaseScan reference.
 
 Every page labels the engine mode and the payment rail. Nothing simulated is
-presented as live. The deployed demo runs SERV Reasoning **live** and Reppo
-**live** (independent verdict). Its self-serve milestones use the labeled
+presented as live. The deployed demo runs SERV Reasoning **live** and the
+independent judge **live**. Its self-serve milestones use the labeled
 **demo ledger** so anyone can run a sample end to end. The Kite Passport rail is
 live as well: the deployed app created a 0.10 USDC payout on Base, the operator
 approved it with a passkey, and the settlement was recorded on-chain — receipt
@@ -156,7 +156,7 @@ signed send is reported as settled.
 | Release policy | **Real** | Enforced in Rust; the model has no settlement authority |
 | Public receipt | **Real** | Generated from the persisted trace; excluded from any mocked path |
 | SERV Reasoning | **Live** when `SERV_API_KEY` is set | Calls `inference-api.openserv.ai` with PromptGuard + Shadow Agent. Without a key, a deterministic **fixture** evaluator runs and is labeled `FIXTURE`; fixture verdicts cannot release funds (`ALLOW_FIXTURE_RELEASE=false`). |
-| Reppo Evaluation API | **Live lite** when `REPPO_CREDIT_TOKEN` is set | Submits the claim + evidence to `/api/v1/x402/evals`, polls for a settled verdict, and records score/decision/confidence/critique. Without a token, `sandbox` is a labeled advisory (no network call); without either, `unconfigured`. |
+| Independent judge | **Live** when `JUDGE_API_KEY` (or `FORTYTWO_API_KEY`) is set | OpenAI-compatible chat call to FortyTwo DeepSeek by default (switch provider via `JUDGE_BASE_URL`/`JUDGE_MODEL`). Records score, decision, critique, token cost, and a daily budget gate. Without a key, labeled `unconfigured` and assurance drops. |
 | Settlement | **Kite Passport** (live proof) / **demo ledger** (self-serve) | In Passport mode, `scripts/kite_payout.sh` creates a `kpass wallet send`, the operator approves with a passkey, and `scripts/kite_status.sh` records the tx. One real settlement is on Base: `0xe5f507ebceb3ca54f78ba5815b9e069e0703c022bd96a8426c2e570016bea301`. The self-serve demo uses the ledger, which records a settlement reference but makes no on-chain transfer; the UI says `demo ledger`. |
 | Seeded evidence | **Sample** | Public real URLs (`openserv-labs/sdk`, `openserv.ai/hackathon-2`), submitted as demo data; not a claim of authorship by the demo builder |
 
@@ -194,12 +194,12 @@ and `serv_shadow_agent`. The UI shows the SERV engine, model, decision, score,
 reasons, latency, and per-node cost. The graph itself is compiled in Rust; the
 model does not choose which checks exist. The deployed demo runs this path live.
 
-**Reppo integration.** The claim and the full evidence bundle are submitted to
-the Reppo Evaluation API with `taskType: "claim"`; Reppo judges whether the
-evidence supports the claim. The returned score, decision, confidence, critique,
-and eval id are persisted and shown separately from SERV. Reppo is never used as
-decoration or as a second self-check. The deployed demo runs this path live
-(roughly 30–90 seconds per evaluation).
+**Independent judge integration.** The claim and full evidence bundle are
+submitted to an OpenAI-compatible judge API (FortyTwo `deepseek/deepseek-v4.1-flash-1017`
+by default, ~$0.002/eval). The returned score, decision, and critique are
+persisted separately from SERV. A settled accept from both SERV and the judge
+raises assurance to high; a judge reject or error holds for a human. Switch
+providers with `JUDGE_BASE_URL` + `JUDGE_MODEL` (Nebius, NEAR AI, Ollama Cloud).
 
 **Judging criteria.**
 
@@ -223,7 +223,7 @@ backend/           Rust, Axum, Tokio, SQLx, SQLite
   src/executor.rs  acceptance graph executor, policy gate, receipts
   src/domain.rs    graph compiler, typed states, verdicts
   src/net.rs       public-URL validation, SSRF guards, redirect handling
-  src/integrations SERV, Reppo, GitHub
+  src/integrations SERV, judge, GitHub
   src/payments.rs  Kite Passport command adapter / demo ledger
 docs/diagrams/     architecture and lifecycle diagrams
 ```
@@ -246,7 +246,7 @@ A compiled graph is a versioned JSON document:
     { "id": "demo",  "kind": "script", "check": "demo_url_live" },
     { "id": "safety","kind": "script", "check": "claim_safety" },
     { "id": "review","kind": "agent",  "check": "criteria_review" },
-    { "id": "independent", "kind": "external", "check": "reppo_eval" }
+    { "id": "independent", "kind": "external", "check": "judge_eval" }
   ]
 }
 ```
@@ -261,7 +261,7 @@ The release policy is a pure function with unit tests:
 ```text
 if any script failed            -> BOUNCE
 if SERV rejected                -> BOUNCE
-if Reppo rejected (live)        -> BOUNCE
+if judge rejected (settled)     -> REVIEW (human)
 if SERV asked for revision      -> REVIEW
 if assurance is insufficient    -> REVIEW
 if amount > auto-release ceiling-> REVIEW
@@ -279,7 +279,7 @@ creates a blocked payment that cannot be approved.
 | `milestones` | Criteria, graph JSON, amount, ceiling, state, sample data |
 | `submissions` | Canonical evidence bundle + SHA-256 |
 | `node_runs` | One row per graph node with status, detail, latency, cost, output |
-| `verdicts` | SERV verdict, Reppo verdict, assurance, final decision |
+| `verdicts` | SERV verdict, independent judge verdict, assurance, final decision |
 | `payments` | Rail, status, reference, explorer link, operator note |
 | `receipts` | Public slug per released/blocked submission |
 | `events` | Operator-readable audit log |
@@ -306,7 +306,7 @@ Edit `backend/.env`:
 
 ```dotenv
 SERV_API_KEY=...              # required for live judgment
-REPPO_CREDIT_TOKEN=...        # required for live independent verdicts (x402 prepaid credits)
+JUDGE_API_KEY=...             # required for live independent verdicts (FortyTwo)
 GITHUB_TOKEN=...              # optional: raises GitHub rate limits
 KITE_MODE=ledger              # demo ledger; use passport + a payout command for live
 ALLOW_FIXTURE_RELEASE=false   # keep false; a simulated verdict must not release funds
@@ -358,7 +358,7 @@ make test
 ```
 
 - Rust: graph compilation, state transitions, release policy, fixture evaluator,
-  Reppo response parsing, GitHub URL parsing, SSRF address blocking.
+  Judge response parsing, GitHub URL parsing, SSRF address blocking.
 - TypeScript: strict typecheck.
 
 ### Reset the demo
@@ -385,7 +385,7 @@ Restart the backend to reseed the four milestones.
   rejected.
 - **Input limits.** Claims are capped at 4,000 characters, URLs at 2,048, tranches
   at 100,000 USDC in the demo. SQL is parameterized.
-- **Secrets stay server-side.** `SERV_API_KEY`, `REPPO_CREDIT_TOKEN`,
+- **Secrets stay server-side.** `SERV_API_KEY`, `JUDGE_API_KEY`,
   `GITHUB_TOKEN`, and `KITE_PAYOUT_COMMAND` are never sent to the browser.
 - **Operator token.** If `OPERATOR_TOKEN` is set, approving a held payment
   requires `X-Operator-Token`. Use this whenever `KITE_MODE=passport`.
@@ -408,9 +408,9 @@ Restart the backend to reseed the four milestones.
   flow with per-tranche caps is the next step. The adapter has settled a real
   0.10 USDC payout on Base
   (`0xe5f507ebceb3ca54f78ba5815b9e069e0703c022bd96a8426c2e570016bea301`).
-- **Reppo lite** costs 440 credits per evaluation (about $0.22) and needs a
-  funded Base wallet. The public demo runs it live; the settlement window is
-  usually 30–90 seconds, so the payment is held if the verdict has not settled.
+- **Independent judge** costs about $0.002 per evaluation (FortyTwo DeepSeek,
+  token-based) and is funded by card/Link credits. The daily budget gate
+  (`JUDGE_DAILY_BUDGET_USD`, default $1) downgrades to unconfigured when hit.
 - **SERV v3 Graph Sharding** is in beta. Tranche applies the script/decision/agent
   split at the application layer on the public v2 API; it does not claim to call
   a v3 graph endpoint.
@@ -426,8 +426,7 @@ Restart the backend to reseed the four milestones.
 
 1. Native Kite Passport session creation, passkey approval, and per-tranche
    session caps in the UI.
-2. Pre-settled or standard Reppo evaluations for offline demos, with an explicit
-   settlement window.
+2. Multi-model judge panel for higher-stakes tranches.
 3. Multi-milestone programs with cumulative caps and a portfolio view.
 4. Builder proof records: portable receipts that work across programs.
 5. A small escrow contract for trust-minimized custody, with the same policy

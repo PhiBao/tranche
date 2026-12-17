@@ -31,8 +31,8 @@ export function SiteFooter() {
         <div>
           <Wordmark />
           <p className="footer-note">
-            Proof-gated milestone payments. Built on SERV Reasoning, Reppo, and
-            Kite Agent Passport.
+            Proof-gated milestone payments. Built on SERV Reasoning, an independent judge,
+            and Kite Agent Passport.
           </p>
         </div>
         <div className="footer-links">

@@ -91,7 +91,7 @@ Currently Graph A and Graph B were run in the console and Graph A's output was m
 
 - Code-first, model-second split: script steps run generated JavaScript sandboxed (no network/files/imports); decision steps run on Jev; agent steps use a small/large SERV model per step.
 - Tranche already compiled a 7-node acceptance graph on v2. Graph Sharding adds the real SERV v3 sharded graph, inspectable per step, with run history, cost, and replay.
-- Keep external checks in Tranche: GitHub repo-public, README fetch, demo HTTP, numeric grounding, injection safety, Reppo, Kite settlement. The SERV graph cannot run network/file access inside script nodes.
+- Keep external checks in Tranche: GitHub repo-public, README fetch, demo HTTP, numeric grounding, injection safety, independent judge, Kite settlement. The SERV graph cannot run network/file access inside script nodes.
 - Keep the Rust policy gate as final authority. `ALLOW_FIXTURE_RELEASE=false`; `ALLOW_MEDIUM_ASSURANCE=false`. No graph can release funds by itself.
 
 ## Backend wiring (Week 1, Dec 12)
@@ -123,15 +123,14 @@ Live-proven Dec 12, 2026 (local backend + Fly):
   review node `SERV GraphSharding: accept`, `engine=serv_graph_live`,
   `graph_id=gr_344e990d944c1bc5`, latency 15790ms, cost $0.0316;
   `graph_policy` advisory `final_decision=hold` (`gr_3425e03aca03a9e4`,
-  $0.0059). Final state `needs_review` (medium assurance, no Reppo token
-  locally, `ALLOW_MEDIUM_ASSURANCE=false`) — correctly held, not released.
+  $0.0059). Final state `needs_review` (medium assurance, no judge key locally, `ALLOW_MEDIUM_ASSURANCE=false`) — correctly held, not released.
 - Fly (`tranche-serv.fly.dev`): `SERV_API_KEY` secret set from local
   `backend/.env` (value never printed), redeployed with ticker header
   removed. Health: `serv=live`, `serv_graph_mode=v3`. Seeded sample
   `sub_3307fb80107b463aaa1aee96b0bee4d7`: review `accept`,
   `engine=serv_graph_live` (`gr_344e…`, $0.0338), policy advisory `hold`
-  (`gr_3425…`, $0.0063); final `review/medium` (Reppo sandbox on Fly —
-  no `REPPO_CREDIT_TOKEN` set). One Reppo eval was **not** consumed.
+  (`gr_3425…`, $0.0063); final `review/medium` (independent judge unconfigured on Fly —
+  no judge key set). One independent judge eval was **not** consumed.
 
 ## API shape (from console guide; not live-tested here)
 
@@ -163,7 +162,7 @@ Not claimed:
   locally and on Fly (see above). `SERV_API_KEY` lives in gitignored
   `backend/.env` locally and as a Fly secret (set from that file without
   printing the value).
-- No Kite/Reppo/Passport keys used for this test; settlement remains on the deployed app.
+- No Kite/independent judge/Passport keys used for this test; settlement remains on the deployed app.
 - Generated graph A was conservative (`unsupported`) even though checks passed; we did not patch that output to `accept`. Graph B correctly did not release.
 - The deployed Tranche app now runs the v3 graph path (`fly.toml`:
   `SERV_GRAPH_MODE=v3` + both `gr_` ids) with v2 fallback on graph error.
