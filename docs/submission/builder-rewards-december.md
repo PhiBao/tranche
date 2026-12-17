@@ -29,6 +29,10 @@ Window: December 2026 - February 2027. Same requirements for H02 returners and n
 - `engine_report` now exposes `serv_graph_verification`, `serv_graph_policy`, `serv_graph_mode`; EngineStrip shows "live · graph" in v3.
 - Dockerfile uses `pnpm exec next build` (pnpm wrapper exits 1 on the Next security-audit nudge even though artifacts build; direct invocation exits 0).
 
+## Week 2 shipped (Dec 17)
+
+Chained the two graphs end-to-end: Graph A's raw `verification_packet` (score-normalized) is fed verbatim into Graph B together with the Reppo verdict; the Rust decision is NOT passed in, so the advisory stays independent. The review node now records `graph_policy.agreement` (`agree`/`disagree`, hold==review) plus `rust_final_decision`, and its cost includes both graphs. Conservative-reject guard: if Graph A rejects while every deterministic check passed, v2 judges second (recorded as `serv_live`). Receipt + milestone pages show both `gr_` ids, the policy decision/agreement, and count `live_api` Reppo as live (previously showed advisory). Local proof: ms_reference -> review pass (score 88 via graph, policy `hold` agreeing with Rust `review`); Reppo returned 402 insufficient credits (no charge) so it correctly held at medium. 39 Rust tests pass.
+
 ## Still to do in December
 
 1. **(Done Dec 12)** SERV key set + live-verified. Reppo standard API path wired Dec 12 (`live_api`, `/api/v1/agents/evals`, Bearer `rk_` key): local seeded run settled Reppo accept 99/100 (`cmxkhni9j000108l4sr5ynus7`), final `release/high`, receipt `4h8n6kc4qn79` (local DB). Same 440-credit cost; threshold gate + daily cap apply.

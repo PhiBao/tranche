@@ -540,7 +540,20 @@ function MilestoneInner() {
                         <li key={index}>{reason}</li>
                       ))}
                     </ul>
-                    {detail.verdict.serv.engine !== "serv_live" ? (
+                    {(() => {
+                      const run = detail.node_runs.find((n) => n.node_id === "review");
+                      let out: any = null;
+                      try { out = run?.output_json ? JSON.parse(run.output_json) : null; } catch { out = null; }
+                      const gp = out?.graph_policy;
+                      if (!out?.graph_id && !gp?.graph_id) return null;
+                      return (
+                        <ul className="reasons" style={{ marginTop: "10px" }}>
+                          {out?.graph_id ? <li>Verification graph: {out.graph_id}</li> : null}
+                          {gp?.graph_id ? <li>Policy graph: {gp.graph_id} — {gp.final_decision}{gp.agreement ? ` (${gp.agreement}, rust: ${gp.rust_final_decision ?? "?"})` : " (advisory)"}</li> : null}
+                        </ul>
+                      );
+                    })()}
+                    {detail.verdict.serv.engine === "fixture" || detail.verdict.serv.engine === "serv_error" || detail.verdict.serv.engine === "unavailable" ? (
                       <div className="engine-note">
                         {detail.verdict.serv.engine === "fixture"
                           ? "Fixture evaluator. SERV_API_KEY is not configured, so this verdict is simulated and cannot release funds."
@@ -556,19 +569,19 @@ function MilestoneInner() {
                     <div className="decision-line">
                       <span
                         className={`decision ${
-                          detail.verdict.reppo.mode === "live_lite" &&
+                          (detail.verdict.reppo.mode === "live_lite" || detail.verdict.reppo.mode === "live_api") &&
                           detail.verdict.reppo.status === "settled"
                             ? (detail.verdict.reppo.decision ?? "review")
                             : "advisory"
                         }`}
                       >
-                        {detail.verdict.reppo.mode === "live_lite" &&
+                        {(detail.verdict.reppo.mode === "live_lite" || detail.verdict.reppo.mode === "live_api") &&
                         detail.verdict.reppo.status === "settled"
                           ? (detail.verdict.reppo.decision ?? detail.verdict.reppo.status)
                           : "advisory"}
                       </span>
                       <span className="score">
-                        {detail.verdict.reppo.mode === "live_lite" &&
+                        {(detail.verdict.reppo.mode === "live_lite" || detail.verdict.reppo.mode === "live_api") &&
                         detail.verdict.reppo.status === "settled" &&
                         detail.verdict.reppo.score !== null
                           ? `${detail.verdict.reppo.score}/100`
@@ -588,7 +601,7 @@ function MilestoneInner() {
                         Eval: {detail.verdict.reppo.eval_id ?? "not issued"}
                       </li>
                     </ul>
-                    {detail.verdict.reppo.mode !== "live_lite" ? (
+                    {detail.verdict.reppo.mode !== "live_lite" && detail.verdict.reppo.mode !== "live_api" ? (
                       <div className="engine-note">
                         {detail.verdict.reppo.mode === "sandbox"
                           ? "Sandbox verdict. It is a placeholder and never gates a payment."

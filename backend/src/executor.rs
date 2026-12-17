@@ -60,6 +60,9 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
     let mut readme_excerpt = String::new();
     let mut serv_verdict: Option<ServVerdict> = None;
     let mut serv_engine = "unavailable".to_string();
+    // Raw Graph A packet, chained verbatim into Graph B below.
+    let mut serv_verification_packet: Option<Value> = None;
+    let mut serv_graph_id: Option<String> = None;
     let mut reppo_verdict: Option<ReppoVerdict> = None;
 
     for node in &graph.nodes {
@@ -137,6 +140,8 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                             verdict.summary,
                             if over_budget { " Demo SERV budget reached; a labeled fixture verdict was used instead of a live call." } else { "" }
                         );
+                        serv_verification_packet = meta.verification_packet.clone();
+                        serv_graph_id = meta.graph_id.clone();
                         let output = json!({
                             "decision": verdict.decision,
                             "score": verdict.score,
@@ -145,6 +150,7 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                             "engine": meta.engine,
                             "model": meta.model,
                             "graph_id": meta.graph_id,
+                            "verification_packet": meta.verification_packet,
                             "cost_usd": meta.cost_usd,
                         });
                         serv_verdict = Some(verdict);
@@ -290,18 +296,46 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
         && state.cfg.serv.policy_graph().is_some()
         && state.cfg.serv.graph_mode != "off"
     {
+        // Chain Graph A's actual packet into Graph B. Fall back to a
+        // reconstructed packet only when SERV ran via v2/fixture (no packet).
+        // The Rust final decision is deliberately NOT included: the advisory
+        // must be independent, and `agreement` below compares the two.
+        let chained_packet = serv_verification_packet.clone().unwrap_or_else(|| {
+            json!({
+                "checks": script_facts
+                    .iter()
+                    .map(|f| format!("{} {}: {}", f.node_id, f.status, f.detail))
+                    .collect::<Vec<_>>(),
+                "verdict": {
+                    "decision": serv.decision,
+                    "score": serv.score,
+                    "reasons": serv.reasons,
+                },
+                "assurance": assurance.as_str(),
+                "serv_engine": serv_engine,
+            })
+        });
         let packet = json!({
+            "verification_packet": chained_packet,
             "checks": script_facts
                 .iter()
                 .map(|f| format!("{} {}: {}", f.node_id, f.status, f.detail))
                 .collect::<Vec<_>>(),
-            "verdict": {
+            "serv": {
                 "decision": serv.decision,
                 "score": serv.score,
+                "engine": serv_engine,
+                "graph_id": serv_graph_id,
                 "reasons": serv.reasons,
             },
+            "reppo": {
+                "mode": reppo.mode,
+                "status": reppo.status,
+                "decision": reppo.decision,
+                "score": reppo.score,
+                "confidence": reppo.confidence,
+            },
             "assurance": assurance.as_str(),
-            "serv_engine": serv_engine,
         });
         match serv::policy_gate(
             &state.cfg.serv,
@@ -318,6 +352,8 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                     "engine": meta.engine,
                     "graph_id": meta.graph_id,
                     "model": meta.model,
+                    "rust_final_decision": final_decision.as_str(),
+                    "agreement": serv::policy_agreement(final_decision.as_str(), &policy.final_decision),
                     "final_decision": policy.final_decision,
                     "reason": policy.reason,
                     "checks_failed": policy.checks_failed,
@@ -351,10 +387,15 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
         if let Some(obj) = merged.as_object_mut() {
             obj.insert("graph_policy".to_string(), policy_output.clone());
         }
+        let extra_cost = policy_output
+            .get("cost_usd")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0);
         let _ = sqlx::query(
-            "UPDATE node_runs SET output_json = ? WHERE submission_id = ? AND node_id = 'review'",
+            "UPDATE node_runs SET output_json = ?, cost_usd = cost_usd + ? WHERE submission_id = ? AND node_id = 'review'",
         )
         .bind(merged.to_string())
+        .bind(extra_cost)
         .bind(&submission.id)
         .execute(&state.pool)
         .await;

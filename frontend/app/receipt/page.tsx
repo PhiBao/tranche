@@ -323,6 +323,20 @@ function ReceiptInner() {
                     ))}
                   </ul>
                 </div>
+                  {(() => {
+                    const run = data.node_runs.find((n) => n.node_id === "review");
+                    let out: any = null;
+                    try { out = run?.output_json ? JSON.parse(run.output_json) : null; } catch { out = null; }
+                    const gp = out?.graph_policy;
+                    if (!out?.graph_id && !gp?.graph_id) return null;
+                    return (
+                      <ul className="reasons" style={{ marginTop: "10px" }}>
+                        {out?.graph_id ? <li>Verification graph: {out.graph_id}</li> : null}
+                        {gp?.graph_id ? <li>Policy graph: {gp.graph_id} — {gp.final_decision}{gp.agreement ? ` (${gp.agreement}, rust: ${gp.rust_final_decision ?? "?"})` : " (advisory)"}</li> : null}
+                        {gp?.reason ? <li>Policy: {gp.reason}</li> : null}
+                      </ul>
+                    );
+                  })()}
                 <div className="verdict-col">
                   <div className="verdict-head">
                     <span>Reppo independent</span>
@@ -331,19 +345,19 @@ function ReceiptInner() {
                   <div className="decision-line">
                     <span
                       className={`decision ${
-                        data.verdict?.reppo.mode === "live_lite" &&
+                        (data.verdict?.reppo.mode === "live_lite" || data.verdict?.reppo.mode === "live_api") &&
                         data.verdict?.reppo.status === "settled"
                           ? (data.verdict?.reppo.decision ?? "review")
                           : "advisory"
                       }`}
                     >
-                      {data.verdict?.reppo.mode === "live_lite" &&
+                      {(data.verdict?.reppo.mode === "live_lite" || data.verdict?.reppo.mode === "live_api") &&
                       data.verdict?.reppo.status === "settled"
                         ? (data.verdict?.reppo.decision ?? data.verdict?.reppo.status)
                         : "advisory"}
                     </span>
                     <span className="score">
-                      {data.verdict?.reppo.mode === "live_lite" &&
+                      {(data.verdict?.reppo.mode === "live_lite" || data.verdict?.reppo.mode === "live_api") &&
                       data.verdict?.reppo.status === "settled" &&
                       data.verdict?.reppo.score !== null &&
                       data.verdict?.reppo.score !== undefined

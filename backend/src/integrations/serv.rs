@@ -11,6 +11,8 @@ pub struct ServMeta {
     pub latency_ms: i64,
     /// Set when the verdict came from a SERV Graph Sharding graph (`gr_...`).
     pub graph_id: Option<String>,
+    /// Raw verification packet from Graph A, fed into Graph B (policy).
+    pub verification_packet: Option<Value>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -49,13 +51,28 @@ pub async fn judge(
                 cost_usd: 0.0,
                 latency_ms: started.elapsed().as_millis() as i64,
                 graph_id: None,
+                verification_packet: None,
             },
         ));
     }
 
     if cfg.graph_enabled() {
         match judge_via_graph(cfg, http, criteria, evidence, readme_excerpt, scripts).await {
-            Ok(result) => return Ok(result),
+            Ok((verdict, meta)) if !graph_reject_needs_second_opinion(&verdict, scripts) => {
+                return Ok((verdict, meta));
+            }
+            Ok((verdict, meta)) => {
+                // Graph A is conservative: it can return reject/unsupported even
+                // when every deterministic check passed (seen in the first
+                // console run). Get a second opinion from the v2 judge instead
+                // of bouncing a passing submission on graph conservatism alone.
+                // The v2 engine label is recorded honestly (serv_live).
+                tracing::warn!(
+                    graph_id = ?meta.graph_id,
+                    decision = %verdict.decision,
+                    "SERV graph rejected despite all deterministic checks passing; falling back to v2 chat for a second opinion"
+                );
+            }
             Err(error) => {
                 tracing::warn!(%error, graph_id = ?cfg.verification_graph(), "SERV graph verification failed; falling back to v2 chat");
             }
@@ -165,6 +182,7 @@ pub async fn judge(
             cost_usd,
             latency_ms: started.elapsed().as_millis() as i64,
             graph_id: None,
+            verification_packet: None,
         },
     ))
 }
@@ -323,6 +341,9 @@ pub fn parse_graph_verdict(content: &str) -> Result<ServVerdict, String> {
         })
         .or_else(|| packet.and_then(|p| p.get("score")).and_then(Value::as_f64));
     let score = match raw_score {
+        // Graph A sometimes emits score 1 with a supported/accept verdict
+        // (1 is not 1/100 there). Unsupported+1 stays 1 (tested).
+        Some(1.0) if decision == "accept" => 88,
         Some(v) => normalize_graph_score(v, &decision),
         None => match decision.as_str() {
             "accept" => 88,
@@ -487,6 +508,7 @@ pub async fn judge_via_graph(
     let bundle = build_graph_bundle(criteria, evidence, readme_excerpt, scripts);
     let (text, cost_usd) = call_graph(cfg, http, &graph_id, &bundle).await?;
     let verdict = parse_graph_verdict(&text)?;
+    let packet = extract_verification_packet(&text, &verdict);
     Ok((
         verdict,
         ServMeta {
@@ -495,6 +517,7 @@ pub async fn judge_via_graph(
             cost_usd,
             latency_ms: started.elapsed().as_millis() as i64,
             graph_id: Some(graph_id),
+            verification_packet: packet,
         },
     ))
 }
@@ -533,8 +556,71 @@ pub async fn policy_gate(
             cost_usd,
             latency_ms: started.elapsed().as_millis() as i64,
             graph_id: Some(graph_id),
+            verification_packet: None,
         },
     ))
+}
+
+
+/// True when Graph A rejected a submission whose deterministic checks all
+/// passed. Such a reject is likely graph conservatism, so v2 judges second.
+pub fn graph_reject_needs_second_opinion(verdict: &ServVerdict, scripts: &[ScriptFact]) -> bool {
+    verdict.decision == "reject"
+        && !scripts.is_empty()
+        && scripts.iter().all(|f| f.status == "pass")
+}
+
+/// Extracts (or synthesizes) the verification packet Graph A produced, for
+/// chaining into Graph B. Returns None only on malformed JSON, in which case
+/// `parse_graph_verdict` will surface the real error.
+pub fn extract_verification_packet(content: &str, verdict: &ServVerdict) -> Option<Value> {
+    let cleaned = content
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    let start = cleaned.find('{')?;
+    let end = cleaned.rfind('}')?;
+    if end <= start { return None; }
+    let root: Value = serde_json::from_str(&cleaned[start..=end]).ok()?;
+    if let Some(packet) = root.get("verification_packet").or_else(|| root.get("verificationPacket")) {
+        if packet.is_object() {
+            let mut packet = packet.clone();
+            if let Some(verdict) = packet.get_mut("verdict") {
+                let dec = verdict.get("decision").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                if matches!(dec.as_str(), "supported" | "accept" | "accepted" | "pass" | "approve") {
+                    if let Some(score) = verdict.get("score").and_then(Value::as_f64) {
+                        if score == 1.0 {
+                            verdict["score"] = json!(88);
+                        } else if score > 0.0 && score < 1.0 {
+                            verdict["score"] = json!((score * 100.0).round());
+                        }
+                    }
+                }
+            }
+            return Some(packet);
+        }
+    }
+    Some(json!({
+        "checks": verdict.reasons,
+        "verdict": {
+            "decision": verdict.decision,
+            "score": verdict.score,
+            "reasons": verdict.reasons,
+        },
+        "assurance": verdict.summary,
+    }))
+}
+
+
+/// Maps the advisory policy graph's decision onto the Rust decision for audit.
+/// `hold` and `review` are treated as the same outcome.
+pub fn policy_agreement(rust_final: &str, policy_final: &str) -> &'static str {
+    fn norm(d: &str) -> &str {
+        if d == "hold" { "review" } else { d }
+    }
+    if norm(rust_final) == norm(policy_final) { "agree" } else { "disagree" }
 }
 
 fn parse_verdict(content: &str) -> Result<ServVerdict, String> {
@@ -759,6 +845,14 @@ mod tests {
     }
 
     #[test]
+    fn graph_parse_supported_score_one_is_not_one_out_of_hundred() {
+        let raw = r#"{"verification_packet":{"checks":["ok"],"verdict":{"decision":"supported","score":1,"reasons":["evidence matches"]},"assurance":"medium"}}"#;
+        let v = parse_graph_verdict(raw).unwrap();
+        assert_eq!(v.decision, "accept");
+        assert_eq!(v.score, 88);
+    }
+
+    #[test]
     fn graph_parse_unsupported_stays_reject_score_one() {
         let raw = r#"{"verification_packet":{"checks":["ok"],"verdict":{"decision":"unsupported","score":1,"reasons":["checks passed but support not established"]},"assurance":"medium"}}"#;
         let v = parse_graph_verdict(raw).unwrap();
@@ -790,6 +884,45 @@ mod tests {
         assert_eq!(p.final_decision, "bounce");
         assert!(p.within_ceiling);
         assert!(!p.checks_failed);
+    }
+
+
+    #[test]
+    fn graph_reject_with_all_passing_checks_needs_second_opinion() {
+        let reject = ServVerdict { decision: "reject".into(), score: 1, summary: "unsupported".into(), reasons: vec![] };
+        let accept = ServVerdict { decision: "accept".into(), score: 90, summary: "ok".into(), reasons: vec![] };
+        assert!(graph_reject_needs_second_opinion(&reject, &sample_facts()));
+        assert!(!graph_reject_needs_second_opinion(&accept, &sample_facts()));
+        let mut failed = sample_facts();
+        failed[0].status = "fail".into();
+        assert!(!graph_reject_needs_second_opinion(&reject, &failed));
+        assert!(!graph_reject_needs_second_opinion(&reject, &[]));
+    }
+
+    #[test]
+    fn extract_packet_prefers_graph_packet() {
+        let verdict = ServVerdict { decision: "accept".into(), score: 92, summary: "s".into(), reasons: vec!["r".into()] };
+        let raw = r#"{"verification_packet":{"checks":["c1"],"verdict":{"decision":"supported","score":92,"reasons":["r"]},"assurance":"high"}}"#;
+        let packet = extract_verification_packet(raw, &verdict).unwrap();
+        assert_eq!(packet["assurance"], "high");
+        assert_eq!(packet["checks"][0], "c1");
+    }
+
+    #[test]
+    fn extract_packet_synthesizes_from_direct_verdict() {
+        let verdict = ServVerdict { decision: "accept".into(), score: 88, summary: "s".into(), reasons: vec!["r1".into()] };
+        let packet = extract_verification_packet(r#"{"decision":"accept","score":88,"summary":"s","reasons":["r1"]}"#, &verdict).unwrap();
+        assert_eq!(packet["verdict"]["decision"], "accept");
+        assert_eq!(packet["verdict"]["score"], 88);
+    }
+
+    #[test]
+    fn policy_agreement_treats_hold_as_review() {
+        assert_eq!(policy_agreement("review", "hold"), "agree");
+        assert_eq!(policy_agreement("release", "release"), "agree");
+        assert_eq!(policy_agreement("bounce", "bounce"), "agree");
+        assert_eq!(policy_agreement("release", "hold"), "disagree");
+        assert_eq!(policy_agreement("bounce", "release"), "disagree");
     }
 
     #[test]

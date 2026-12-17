@@ -252,16 +252,18 @@ async fn live_api(
     let status = response.status();
     let raw = response.text().await.unwrap_or_default();
     if !status.is_success() {
+        let critique = if status.as_u16() == 402 {
+            "Reppo insufficient credits (402). Top up at eval.reppo.xyz/billing, or set REPPO_CREDIT_TOKEN (x402) instead.".to_string()
+        } else {
+            format!("Reppo returned HTTP {status}: {}", raw.chars().take(300).collect::<String>())
+        };
         return ReppoVerdict {
             eval_id: None,
             status: "error".into(),
             score: None,
             decision: None,
             confidence: None,
-            critique: Some(format!(
-                "Reppo returned HTTP {status}: {}",
-                raw.chars().take(300).collect::<String>()
-            )),
+            critique: Some(critique),
             mode: "live_api".into(),
         };
     }
