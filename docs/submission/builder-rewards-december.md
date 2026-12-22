@@ -48,6 +48,8 @@ Deepened the Kite integration beyond payout:
 - **Safeguards**: per-milestone builder address, stable payout idempotency key, strict settled parsing, budget/expiry/unconfigured skips with zero spend, checkpoint claim atomicity + restart recovery.
 - **Verified locally with a stubbed `kpass`** (no real spend): demo-mode funded run settled $0.021 across initial + 2 checkpoints, proof v2 hash recomputed, screenshot served; budget-cap test settled $0.002 and skipped the $0.005 screenshot with no overspend. 47 Rust tests pass.
 - Fly deploy has `KITE_VERIFICATION_COMMAND=/app/scripts/kite_evidence.sh` and `EVIDENCE_DIR=/data/evidence`; paid evidence stays `unconfigured`/skipped (zero spend) until an operator attaches a real passkey-approved session.
+- **Live Fly proof (Dec 22):** `ms_funded` seeded in demo mode. Initial verdict accepted, payment **held** with checkpoints 1 passed / 2-3 scheduled; `run-due` after ~20s and ~45s passed both checkpoints; payment settled on the labeled ledger rail; receipt `b7j3vsjhqepr` proof v2 hash recomputed OK, `costs_usd.kite_x402 = 0.0` because paid evidence correctly skipped unconfigured (no session attached). Real x402 spend awaits the operator session (see `docs/submission/funded-verification-live-run.md`).
+- Remaining for full `watch` (6h/24h) reliability: Fly suspends idle machines, so due checkpoints need an external cron hitting `POST /api/milestones/{id}/checkpoints/run-due` or an always-on worker. `instant`/`demo` work today.
 
 ## Still to do in December
 
