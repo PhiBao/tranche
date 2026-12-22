@@ -768,8 +768,10 @@ function MilestoneInner() {
                           <span className="event-kind">
                             {expense.kind} · {expense.status}
                           </span>
-                          {expense.endpoint} — settled $
-                          {(expense.settled_micros / 1_000_000).toFixed(4)}
+                          {expense.endpoint} —{" "}
+                          {expense.status === "settled"
+                            ? `settled $${(expense.settled_micros / 1_000_000).toFixed(4)}`
+                            : `not settled · $0.0000 charged`}
                           {expense.payment_ref ? ` · ${expense.payment_ref}` : ""} ·{" "}
                           {dateTime(expense.created_at)}
                           {expense.detail ? ` — ${expense.detail}` : ""}
