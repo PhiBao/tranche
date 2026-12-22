@@ -109,16 +109,32 @@ else
 fi
 rm -f "$body_file"
 
-payment_ref="$(jq -r '.payment_id // .x402.payment_id // .x402.paymentId // .id // empty' "$raw_file")"
+# Record what Passport actually settled, not the catalog list price:
+# payment.amount is the charged amount in micro-units; fall back to
+# amount_onchain or payment_requirement.amount when absent.
+actual_micros="$(jq -r '
+  (.payment.amount // .x402.payment_response.amount // empty) as $a
+  | if ($a | tostring | test("^[0-9]+$")) then $a
+    elif (.payment_requirement.amount_onchain // empty | tostring | test("^[0-9]+$")) then .payment_requirement.amount_onchain
+    elif (.payment_requirement.amount // empty) then ((.payment_requirement.amount | tonumber) * 1000000 | round)
+    else empty end
+' "$raw_file" 2>/dev/null)"
+if [ -z "$actual_micros" ] || [ "$actual_micros" -lt 0 ] 2>/dev/null; then
+  actual_micros="$price_micros"
+fi
+
+payment_ref="$(jq -r '.payment.transaction_hash // .x402.payment_response.transaction // .payment_id // .x402.payment_id // .id // empty' "$raw_file")"
 
 jq -n \
-  --argjson cost "$price_micros" \
+  --argjson cost "$actual_micros" \
   --arg ref "$payment_ref" \
   --arg file "$file_name" \
   --arg kind "$kind" \
+  --argjson listed "$price_micros" \
   '{
      status: "settled",
      cost_micros: $cost,
+     listed_price_micros: $listed,
      payment_ref: (if $ref == "" then null else $ref end),
      file_name: $file,
      detail: ("paid evidence collected (" + $kind + ")")
