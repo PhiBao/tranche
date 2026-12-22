@@ -13,6 +13,7 @@ function ReceiptInner() {
   const slug = params.get("slug") ?? "";
   const [data, setData] = useState<ReceiptResponse | null>(null);
   const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!slug) {
@@ -372,6 +373,9 @@ function ReceiptInner() {
                     <li>Status: {data.verdict?.independent.status ?? "not run"}</li>
                     <li>Confidence: {data.verdict?.independent.confidence ?? "not reported"}</li>
                     <li>Eval: {data.verdict?.independent.eval_id ?? "not issued"}</li>
+                    {data.verdict?.independent.cost_usd ? (
+                      <li>Judge cost: ${data.verdict.independent.cost_usd.toFixed(4)}</li>
+                    ) : null}
                   </ul>
                 </div>
               </div>
@@ -408,6 +412,69 @@ function ReceiptInner() {
                 <p className="receipt-note">No settlement instruction was recorded.</p>
               )}
             </section>
+
+            {data.proof ? (
+              <section className="receipt-section">
+                <div className="receipt-section-title">Portable proof · verification cost</div>
+                <div className="receipt-grid" style={{ padding: 0, border: 0 }}>
+                  <div>
+                    <div className="receipt-label">Proof hash (SHA-256 fingerprint)</div>
+                    <div className="receipt-value mono" style={{ fontSize: "11px", wordBreak: "break-all" }}>
+                      {data.proof.proof_hash}
+                    </div>
+                    <p className="receipt-note" style={{ marginTop: "8px" }}>
+                      Integrity fingerprint over the verdict, evidence/graph hashes,
+                      settlement, and costs ({data.proof.schema}). Not a signature.
+                      Download the JSON to carry this proof to another program.
+                    </p>
+                  </div>
+                  <div>
+                    <div className="receipt-label">Total verification cost</div>
+                    <div className="receipt-value">
+                      ${data.proof.costs_usd.total.toFixed(4)}
+                    </div>
+                    <ul className="reasons" style={{ marginTop: "8px" }}>
+                      <li>SERV review (chained graphs): ${data.proof.costs_usd.serv_review.toFixed(4)}</li>
+                      <li>Independent judge: ${data.proof.costs_usd.independent_judge.toFixed(4)}</li>
+                      <li>Script nodes: $0.0000 (deterministic code)</li>
+                    </ul>
+                  </div>
+                </div>
+                <div className="receipt-actions" style={{ marginTop: "14px" }}>
+                  <button
+                    className="button small"
+                    onClick={() => {
+                      const blob = new Blob([JSON.stringify(data.proof, null, 2)], {
+                        type: "application/json",
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `tranche-proof-${data.receipt.slug}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    Download proof JSON
+                  </button>
+                  <button
+                    className="button small ghost"
+                    onClick={async () => {
+                      const link = `${window.location.origin}/api/receipts/${data.receipt.slug}/proof`;
+                      try {
+                        await navigator.clipboard.writeText(link);
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 2000);
+                      } catch {
+                        window.prompt("Copy the proof link:", link);
+                      }
+                    }}
+                  >
+                    {copied ? "Proof link copied" : "Copy proof link"}
+                  </button>
+                </div>
+              </section>
+            ) : null}
 
             <footer className="receipt-foot">
               <p className="receipt-note">

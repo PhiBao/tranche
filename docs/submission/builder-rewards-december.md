@@ -33,6 +33,10 @@ Window: December 2026 - February 2027. Same requirements for H02 returners and n
 
 Chained the two graphs end-to-end: Graph A's raw `verification_packet` (score-normalized) is fed verbatim into Graph B together with the independent judge verdict; the Rust decision is NOT passed in, so the advisory stays independent. The review node now records `graph_policy.agreement` (`agree`/`disagree`, hold==review) plus `rust_final_decision`, and its cost includes both graphs. Conservative-reject guard: if Graph A rejects while every deterministic check passed, v2 judges second (recorded as `serv_live`). Receipt + milestone pages show both `gr_` ids, the policy decision/agreement, and count `live_api` independent judge as live (previously showed advisory). Local proof: ms_reference -> review pass (score 88 via graph, policy `hold` agreeing with Rust `review`); independent judge returned 402 insufficient credits (no charge) so it correctly held at medium. 39 Rust tests pass.
 
+## Week 3 shipped (Dec 22)
+
+Portable proof receipts + verification-cost transparency. Every receipt now embeds a `proof` artifact (`tranche-proof-receipt/v1`, also at `GET /api/receipts/{slug}/proof`): verdicts, evidence/graph hashes, SERV graph run ids + policy agreement, settlement, and a per-node cost roll-up (SERV review vs independent judge; script nodes $0). `proof_hash` is a SHA-256 fingerprint over a fixed-order canonical string included as `hash_input` in the artifact (integrity fingerprint, not a signature). Receipt UI gained a "Portable proof" section with Download proof JSON + Copy proof link, and the judge cost on the verdict column. Local live proof: ms_reference released/high, total verification cost $0.005377 (SERV $0.004349 + judge $0.001028); hash recomputed externally and matched. 42 Rust tests pass (2 new proof tests). Also swapped the stale `reppo` criteria keyword for `fortytwo` in graph compilation.
+
 ## Still to do in December
 
 1. **(Done Dec 12)** SERV key set + live-verified. independent judge standard API path wired Dec 12 (`live_api`, `/api/v1/agents/evals`, Bearer `rk_` key): local seeded run settled independent judge accept 99/100 (`cmxkhni9j000108l4sr5ynus7`), final `release/high`, receipt `4h8n6kc4qn79` (local DB). Same 440-credit cost; threshold gate + daily cap apply.
@@ -53,11 +57,9 @@ Public image: https://github.com/PhiBao/tranche/raw/main/docs/submission/graphs/
 >
 > @openservai @GoKiteAI #SERVHackathon
 
-## X post #2 — skeleton (post ~Dec 27-28)
+## X post #2 — draft ready (post by Dec 28)
 
-> Tranche December update #2: chained the two SERV graphs end-to-end (verification packet -> policy decision) and put the `gr_` run on the receipt. Checks in code, Jev decides, models judge — money still moves only after proof + Kite Passport. [screenshot]
->
-> @openservai @GoKiteAI
+See `docs/submission/x-post-2026-12-28-week3.md` (portable proof receipts + December build recap).
 
 ## Claim form fields (submit end of month)
 

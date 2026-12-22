@@ -106,7 +106,7 @@ pub fn compile_criteria(criteria: &str) -> AcceptanceGraph {
     let lower = criteria.to_ascii_lowercase();
     let mut tokens: Vec<String> = Vec::new();
 
-    for keyword in ["serv", "kite", "reppo", "dolphin"] {
+    for keyword in ["serv", "kite", "fortytwo", "dolphin"] {
         if lower.contains(keyword) {
             tokens.push(keyword.to_string());
         }

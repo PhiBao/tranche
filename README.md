@@ -100,7 +100,10 @@ The product primitive is **payment conditioned on multi-layer proof**, not
      ceiling → **release**. The settlement adapter runs.
 7. **A Proof Receipt is published.** The receipt is the shareable artifact: it
    lets a builder prove the work passed and lets an auditor see why the money
-   moved (or did not).
+   moved (or did not). Every receipt also exposes a portable proof artifact
+   (`GET /api/receipts/{slug}/proof`, downloadable JSON with a SHA-256 proof
+   hash over the verdict, evidence/graph hashes, settlement, and per-node
+   verification costs) that builders can carry to another program.
 
 ## 5. The demo (judge quickstart)
 
@@ -428,7 +431,9 @@ Restart the backend to reseed the four milestones.
    session caps in the UI.
 2. Multi-model judge panel for higher-stakes tranches.
 3. Multi-milestone programs with cumulative caps and a portfolio view.
-4. Builder proof records: portable receipts that work across programs.
+4. ~~Builder proof records: portable receipts that work across programs.~~
+   Shipped Dec 22: portable proof JSON (`/api/receipts/{slug}/proof`) with
+   proof hash and verification-cost breakdown on every receipt.
 5. A small escrow contract for trust-minimized custody, with the same policy
    gate authoritative off-chain.
 6. Dolphin extraction nodes for large evidence bundles where cheaper inference

@@ -178,6 +178,45 @@ export interface MilestoneListResponse {
   engines: EngineReport;
 }
 
+export interface ProofReceipt {
+  schema: string;
+  receipt_slug: string;
+  issued_at: string;
+  milestone: {
+    id: string;
+    title: string;
+    builder: string;
+    program_name: string;
+    amount_cents: number;
+    currency: string;
+  };
+  evidence_hash: string;
+  graph_hash: string;
+  verdict: VerdictView | null;
+  serv_graphs: {
+    verification: string | null;
+    policy: string | null;
+    policy_decision: string | null;
+    policy_agreement: string | null;
+  };
+  settlement: {
+    rail: string;
+    status: string;
+    tx_ref: string | null;
+    explorer_url: string | null;
+    amount_cents: number;
+    currency: string;
+  } | null;
+  costs_usd: {
+    total: number;
+    serv_review: number;
+    independent_judge: number;
+    currency: string;
+  };
+  hash_input: string;
+  proof_hash: string;
+}
+
 export interface ReceiptResponse {
   receipt: { id: string; submission_id: string; slug: string; created_at: string };
   graph_hash: string;
@@ -202,6 +241,7 @@ export interface ReceiptResponse {
   payment: PaymentView | null;
   engines: EngineReport;
   public_base_url: string;
+  proof?: ProofReceipt;
 }
 
 export interface HealthResponse {

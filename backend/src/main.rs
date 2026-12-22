@@ -64,7 +64,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/payments/{id}/kite-status", post(api::kite_status))
         .route("/payments/{id}/kite-retry", post(api::kite_retry))
         .route("/payments/{id}/approve", post(api::approve_payment))
-        .route("/receipts/{slug}", get(api::receipt_detail));
+        .route("/receipts/{slug}", get(api::receipt_detail))
+        .route("/receipts/{slug}/proof", get(api::receipt_proof));
 
     let cors = CorsLayer::new()
         .allow_origin(Any)

@@ -811,6 +811,163 @@ pub async fn kite_status(
     })))
 }
 
+fn round6(x: f64) -> f64 {
+    (x * 1_000_000.0).round() / 1_000_000.0
+}
+
+/// Builds the portable proof-receipt artifact for a settled verification.
+///
+/// The proof hash is a SHA-256 fingerprint over a fixed-order canonical
+/// string (`hash_input` in the artifact, so anyone can recompute it). It is
+/// an integrity fingerprint, not a cryptographic signature.
+#[allow(clippy::too_many_arguments)]
+fn build_proof(
+    slug: &str,
+    issued_at: &str,
+    milestone_id: &str,
+    title: &str,
+    builder: &str,
+    program_name: &str,
+    amount_cents: i64,
+    currency: &str,
+    evidence_hash: &str,
+    graph_hash: &str,
+    verdict: Option<&Value>,
+    payment: Option<&store::PaymentRow>,
+    nodes: &[store::NodeRunRow],
+) -> Value {
+    let node_cost = |id: &str| nodes.iter().filter(|n| n.node_id == id).map(|n| n.cost_usd).sum::<f64>();
+    let total_cost = round6(nodes.iter().map(|n| n.cost_usd).sum());
+    let serv_cost = round6(node_cost("review"));
+    let judge_cost = round6(node_cost("independent"));
+
+    let get = |path: &[&str]| -> Value {
+        let mut cur = verdict;
+        for p in path {
+            cur = cur.and_then(|v| v.get(*p));
+        }
+        cur.cloned().unwrap_or(Value::Null)
+    };
+    let s = |v: &Value| -> String {
+        match v {
+            Value::Null => String::new(),
+            Value::String(x) => x.clone(),
+            Value::Number(n) => n.to_string(),
+            other => other.to_string(),
+        }
+    };
+
+    // SERV graph run ids recorded on the review node at verification time.
+    let review_out: Value = nodes
+        .iter()
+        .find(|n| n.node_id == "review")
+        .and_then(|n| n.output_json.as_deref())
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or(Value::Null);
+    let v_graph = review_out.get("graph_id").cloned().unwrap_or(Value::Null);
+    let policy = review_out.get("graph_policy").cloned().unwrap_or(Value::Null);
+    let p_graph = policy.get("graph_id").cloned().unwrap_or(Value::Null);
+    let p_decision = policy.get("final_decision").cloned().unwrap_or(Value::Null);
+    let p_agreement = policy.get("agreement").cloned().unwrap_or(Value::Null);
+
+    let serv_decision = get(&["serv", "decision"]);
+    let serv_score = get(&["serv", "score"]);
+    let serv_engine = get(&["serv", "engine"]);
+    let judge_status = get(&["independent", "status"]);
+    let judge_score = get(&["independent", "score"]);
+    let judge_decision = get(&["independent", "decision"]);
+    let judge_mode = get(&["independent", "mode"]);
+    let final_decision = get(&["final_decision"]);
+    let assurance = get(&["assurance"]);
+
+    let (rail, pay_status, tx_ref) = match payment {
+        Some(p) => (
+            Value::String(p.rail.clone()),
+            Value::String(p.status.clone()),
+            p.tx_ref.clone().map(Value::String).unwrap_or(Value::Null),
+        ),
+        None => (Value::Null, Value::Null, Value::Null),
+    };
+
+    let hash_input = format!(
+        "tranche-proof/v1|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.6}|{:.6}|{:.6}",
+        slug,
+        issued_at,
+        milestone_id,
+        amount_cents,
+        currency,
+        evidence_hash,
+        graph_hash,
+        s(&serv_decision),
+        s(&serv_score),
+        s(&serv_engine),
+        s(&judge_status),
+        s(&judge_score),
+        s(&judge_decision),
+        s(&judge_mode),
+        s(&final_decision),
+        s(&assurance),
+        s(&v_graph),
+        s(&p_graph),
+        s(&p_decision),
+        s(&p_agreement),
+        s(&rail),
+        s(&pay_status),
+        s(&tx_ref),
+        total_cost,
+        judge_cost,
+        serv_cost,
+    );
+    let proof_hash = {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(hash_input.as_bytes());
+        hex::encode(hasher.finalize())
+    };
+
+    json!({
+        "schema": "tranche-proof-receipt/v1",
+        "receipt_slug": slug,
+        "issued_at": issued_at,
+        "milestone": {
+            "id": milestone_id,
+            "title": title,
+            "builder": builder,
+            "program_name": program_name,
+            "amount_cents": amount_cents,
+            "currency": currency,
+        },
+        "evidence_hash": evidence_hash,
+        "graph_hash": graph_hash,
+        "verdict": verdict.cloned().unwrap_or(Value::Null),
+        "serv_graphs": {
+            "verification": v_graph,
+            "policy": p_graph,
+            "policy_decision": p_decision,
+            "policy_agreement": p_agreement,
+        },
+        "settlement": match payment {
+            Some(p) => json!({
+                "rail": p.rail,
+                "status": p.status,
+                "tx_ref": p.tx_ref,
+                "explorer_url": p.explorer_url,
+                "amount_cents": p.amount_cents,
+                "currency": p.currency,
+            }),
+            None => Value::Null,
+        },
+        "costs_usd": {
+            "total": total_cost,
+            "serv_review": serv_cost,
+            "independent_judge": judge_cost,
+            "currency": "USD",
+        },
+        "hash_input": hash_input,
+        "proof_hash": proof_hash,
+    })
+}
+
 pub async fn receipt_detail(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -845,8 +1002,56 @@ pub async fn receipt_detail(
         hex::encode(hasher.finalize())
     };
 
+    let judge_cost = round6(
+        nodes
+            .iter()
+            .filter(|n| n.node_id == "independent")
+            .map(|n| n.cost_usd)
+            .sum(),
+    );
+    let verdict_json = verdict.as_ref().map(|v| {
+        json!({
+            "serv": {
+                "decision": v.serv_decision,
+                "score": v.serv_score,
+                "summary": v.serv_summary,
+                "reasons": serde_json::from_str::<Value>(&v.serv_reasons_json).unwrap_or(Value::Array(vec![])),
+                "engine": v.serv_engine,
+            },
+            "independent": {
+                "eval_id": v.reppo_eval_id,
+                "status": v.reppo_status,
+                "score": v.reppo_score,
+                "decision": v.reppo_decision,
+                "confidence": v.reppo_confidence,
+                "critique": v.reppo_critique,
+                "mode": v.reppo_mode,
+                "cost_usd": judge_cost,
+            },
+            "final_decision": v.final_decision,
+            "assurance": v.assurance,
+            "created_at": v.created_at,
+        })
+    });
+    let proof = build_proof(
+        &receipt.slug,
+        &receipt.created_at,
+        &milestone.id,
+        &milestone.title,
+        &milestone.builder,
+        &milestone.program_name,
+        milestone.amount_cents,
+        &milestone.currency,
+        &submission.evidence_hash,
+        &graph_hash,
+        verdict_json.as_ref(),
+        payment.as_ref(),
+        &nodes,
+    );
+
     Ok(Json(json!({
         "receipt": receipt,
+        "proof": proof,
         "graph_hash": graph_hash,
         "milestone": {
             "id": milestone.id,
@@ -865,28 +1070,90 @@ pub async fn receipt_detail(
         },
         "graph": graph,
         "node_runs": nodes,
-        "verdict": verdict.map(|v| json!({
-            "serv": {
-                "decision": v.serv_decision,
-                "score": v.serv_score,
-                "summary": v.serv_summary,
-                "reasons": serde_json::from_str::<Value>(&v.serv_reasons_json).unwrap_or(Value::Array(vec![])),
-                "engine": v.serv_engine,
-            },
-            "independent": {
-                "status": v.reppo_status,
-                "score": v.reppo_score,
-                "decision": v.reppo_decision,
-                "confidence": v.reppo_confidence,
-                "critique": v.reppo_critique,
-                "mode": v.reppo_mode,
-            },
-            "final_decision": v.final_decision,
-            "assurance": v.assurance,
-            "created_at": v.created_at,
-        })),
+        "verdict": verdict_json,
         "payment": payment,
         "engines": engine_report_for(&state, payment.as_ref()),
         "public_base_url": state.cfg.public_base_url,
     })))
+}
+
+/// Portable proof artifact only: `GET /api/receipts/{slug}/proof`.
+/// Builders can attach this JSON to a portfolio or another program; the
+/// `proof_hash` fingerprints the verdict, hashes, settlement, and costs.
+pub async fn receipt_proof(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> ApiResult<Value> {
+    let Json(detail) = receipt_detail(State(state), Path(slug)).await?;
+    Ok(Json(detail.get("proof").cloned().unwrap_or(Value::Null)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(node_id: &str, cost_usd: f64, output_json: Option<&str>) -> store::NodeRunRow {
+        store::NodeRunRow {
+            id: format!("run-{node_id}"),
+            submission_id: "sub_1".into(),
+            node_id: node_id.into(),
+            seq: 0,
+            kind: "agent".into(),
+            label: node_id.into(),
+            status: "pass".into(),
+            detail: String::new(),
+            evidence_url: None,
+            cost_usd,
+            latency_ms: 0,
+            output_json: output_json.map(str::to_string),
+            created_at: "2026-12-22T00:00:00Z".into(),
+        }
+    }
+
+    fn sample_verdict(score: i64) -> Value {
+        json!({
+            "serv": {"decision": "accept", "score": score, "engine": "serv_graph_live"},
+            "independent": {"status": "settled", "score": 88, "decision": "accept", "mode": "judge_api"},
+            "final_decision": "release",
+            "assurance": "high",
+        })
+    }
+
+    #[test]
+    fn proof_hash_is_deterministic_and_costs_roll_up() {
+        let nodes = vec![
+            node("review", 0.0063, Some(r#"{"graph_id":"gr_v","graph_policy":{"graph_id":"gr_p","final_decision":"hold","agreement":"agree"}}"#)),
+            node("independent", 0.002, None),
+            node("repo", 0.0, None),
+        ];
+        let verdict = sample_verdict(88);
+        let a = build_proof(
+            "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
+            "USDC", "evhash", "graphhash", Some(&verdict), None, &nodes,
+        );
+        let b = build_proof(
+            "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
+            "USDC", "evhash", "graphhash", Some(&verdict), None, &nodes,
+        );
+        assert_eq!(a["proof_hash"], b["proof_hash"]);
+        assert_eq!(a["costs_usd"]["total"], json!(0.0083));
+        assert_eq!(a["costs_usd"]["independent_judge"], json!(0.002));
+        assert_eq!(a["serv_graphs"]["verification"], json!("gr_v"));
+        assert_eq!(a["serv_graphs"]["policy_agreement"], json!("agree"));
+        assert_eq!(a["schema"], json!("tranche-proof-receipt/v1"));
+    }
+
+    #[test]
+    fn proof_hash_changes_when_verdict_changes() {
+        let nodes = vec![node("review", 0.0063, None)];
+        let a = build_proof(
+            "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
+            "USDC", "evhash", "graphhash", Some(&sample_verdict(88)), None, &nodes,
+        );
+        let b = build_proof(
+            "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
+            "USDC", "evhash", "graphhash", Some(&sample_verdict(10)), None, &nodes,
+        );
+        assert_ne!(a["proof_hash"], b["proof_hash"]);
+    }
 }
