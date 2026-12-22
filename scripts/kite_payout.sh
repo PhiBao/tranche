@@ -7,7 +7,8 @@
 #
 # Requirements:
 #   - `kpass` installed and the operator signed in WITH A PASSKEY
-#   - KITE_RECIPIENT_ADDRESS: the builder's wallet on the payout chain
+#   - TRANCHE_RECIPIENT_ADDRESS (per-milestone builder wallet), falling back
+#     to KITE_RECIPIENT_ADDRESS (server default) when unset
 #   - KITE_CHAIN (default: base)
 #
 # This script only *creates* the Passport approval request. It prints the
@@ -22,18 +23,27 @@ if ! command -v kpass >/dev/null 2>&1; then
   exit 127
 fi
 
-if [ -z "${KITE_RECIPIENT_ADDRESS:-}" ]; then
-  echo "KITE_RECIPIENT_ADDRESS is required for a Passport payout." >&2
+RECIPIENT="${TRANCHE_RECIPIENT_ADDRESS:-${KITE_RECIPIENT_ADDRESS:-}}"
+if [ -z "$RECIPIENT" ]; then
+  echo "TRANCHE_RECIPIENT_ADDRESS or KITE_RECIPIENT_ADDRESS is required for a Passport payout." >&2
   exit 2
 fi
 
 cents="${TRANCHE_AMOUNT_CENTS:?TRANCHE_AMOUNT_CENTS is required}"
 amount="$(printf '%d.%02d' $((cents / 100)) $((cents % 100)))"
 
+# Stable idempotency key (set by the backend per payment) so a retry of the
+# same payment cannot double-pay.
+IDEMPOTENCY_ARGS=()
+if [ -n "${TRANCHE_IDEMPOTENCY_KEY:-}" ]; then
+  IDEMPOTENCY_ARGS+=(--idempotency-key "$TRANCHE_IDEMPOTENCY_KEY")
+fi
+
 KPASS_NO_BROWSER=1 kpass wallet send \
   --no-interactive \
   --chain "${KITE_CHAIN:-base}" \
-  --to "$KITE_RECIPIENT_ADDRESS" \
+  --to "$RECIPIENT" \
   --amount "$amount" \
   --asset "${TRANCHE_CURRENCY:-USDC}" \
+  "${IDEMPOTENCY_ARGS[@]}" \
   --output json

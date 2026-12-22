@@ -436,8 +436,27 @@ function ReceiptInner() {
                     <ul className="reasons" style={{ marginTop: "8px" }}>
                       <li>SERV review (chained graphs): ${data.proof.costs_usd.serv_review.toFixed(4)}</li>
                       <li>Independent judge: ${data.proof.costs_usd.independent_judge.toFixed(4)}</li>
+                      <li>Kite x402 evidence: ${(data.proof.costs_usd.kite_x402 ?? 0).toFixed(4)}</li>
                       <li>Script nodes: $0.0000 (deterministic code)</li>
                     </ul>
+                    {data.proof.verification ? (
+                      <ul className="reasons" style={{ marginTop: "8px" }}>
+                        <li>
+                          Verification: {data.proof.verification.mode} · budget $
+                          {(data.proof.verification.budget_micros / 1_000_000).toFixed(4)} ·
+                          spent ${(data.proof.verification.spent_micros / 1_000_000).toFixed(4)}
+                        </li>
+                        <li>
+                          Checkpoints:{" "}
+                          {
+                            data.proof.verification.checkpoints.filter(
+                              (c) => c.status === "passed",
+                            ).length
+                          }
+                          /{data.proof.verification.checkpoints.length} passed
+                        </li>
+                      </ul>
+                    ) : null}
                   </div>
                 </div>
                 <div className="receipt-actions" style={{ marginTop: "14px" }}>

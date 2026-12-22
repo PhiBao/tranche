@@ -32,11 +32,17 @@ export default function NewMilestonePage() {
   const [criteria, setCriteria] = useState(
     "The repository is public and its README documents SERV Reasoning. The live demo responds. The claim is supported by the linked evidence.",
   );
+  const [verificationMode, setVerificationMode] = useState("instant");
+  const [verificationBudget, setVerificationBudget] = useState("0.10");
+  const [builderAddress, setBuilderAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewError, setPreviewError] = useState("");
   const [reviewed, setReviewed] = useState(false);
+
+  const funded =
+    verificationMode !== "instant" || Number(verificationBudget) > 0;
 
   useEffect(() => {
     setReviewed(false);
@@ -46,7 +52,7 @@ export default function NewMilestonePage() {
       return;
     }
     const timer = window.setTimeout(() => {
-      postJSON<Preview>("/api/milestones/preview", { criteria })
+      postJSON<Preview>("/api/milestones/preview", { criteria, funded })
         .then((data) => {
           setPreview(data);
           setPreviewError("");
@@ -57,7 +63,7 @@ export default function NewMilestonePage() {
         });
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [criteria]);
+  }, [criteria, funded]);
 
   async function submit() {
     setBusy(true);
@@ -68,12 +74,19 @@ export default function NewMilestonePage() {
       if (!Number.isFinite(amountCents) || !Number.isFinite(ceilingCents)) {
         throw new Error("Amount and ceiling must be numbers.");
       }
+      const budgetMicros = Math.round(Number(verificationBudget) * 1_000_000);
+      if (!Number.isFinite(budgetMicros) || budgetMicros < 0) {
+        throw new Error("Verification budget must be a non-negative USD amount.");
+      }
       const created = await postJSON<{ id: string }>("/api/milestones", {
         title,
         builder,
         criteria,
         amount_cents: amountCents,
         ceiling_cents: ceilingCents,
+        verification_mode: verificationMode,
+        verification_budget_micros: budgetMicros,
+        builder_address: builderAddress.trim() || null,
       });
       router.push(`/milestone?id=${created.id}`);
     } catch (err) {
@@ -162,6 +175,55 @@ export default function NewMilestonePage() {
                   />
                   <div className="hint">
                     Above this line, an accepted verdict waits for the operator.
+                  </div>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="verification-mode">Verification strategy</label>
+                <select
+                  id="verification-mode"
+                  value={verificationMode}
+                  onChange={(e) => setVerificationMode(e.target.value)}
+                >
+                  <option value="instant">Instant — verify once, then pay</option>
+                  <option value="demo">Demo window — checkpoints at ~20s and ~45s</option>
+                  <option value="watch">Delivery watch — checkpoints at 6h and 24h</option>
+                </select>
+                <div className="hint">
+                  Funded modes add paid Kite x402 evidence nodes (browser render +
+                  screenshot) and hold the payment until every delivery checkpoint
+                  passes. Paid nodes only spend inside an operator-approved
+                  Passport session attached to the milestone.
+                </div>
+              </div>
+
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="verification-budget">
+                    Verification budget (USDC)
+                  </label>
+                  <input
+                    id="verification-budget"
+                    value={verificationBudget}
+                    onChange={(e) => setVerificationBudget(e.target.value)}
+                    inputMode="decimal"
+                  />
+                  <div className="hint">
+                    Hard cap for paid evidence on this milestone. Unspent budget
+                    never moves.
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="builder-address">Builder wallet (optional)</label>
+                  <input
+                    id="builder-address"
+                    value={builderAddress}
+                    onChange={(e) => setBuilderAddress(e.target.value)}
+                    placeholder="0x… payout address on Base"
+                  />
+                  <div className="hint">
+                    Per-milestone payout destination for the Kite rail.
                   </div>
                 </div>
               </div>

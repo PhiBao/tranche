@@ -59,6 +59,9 @@ function MilestoneInner() {
   const [busy, setBusy] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [operatorToken, setOperatorToken] = useState("");
+  const [sessionIdInput, setSessionIdInput] = useState("");
+  const [sessionBudgetInput, setSessionBudgetInput] = useState("0.10");
+  const [sessionExpiresInput, setSessionExpiresInput] = useState("");
   const [form, setForm] = useState<Evidence>({
     repo_url: "",
     demo_url: "",
@@ -150,6 +153,58 @@ function MilestoneInner() {
       await load(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Could not start verification.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function runDueCheckpoints() {
+    setBusy("checkpoints");
+    setActionError("");
+    setNotice("");
+    try {
+      const summary = await postJSON<{ ran: number; reason?: string }>(
+        `/api/milestones/${id}/checkpoints/run-due`,
+      );
+      setNotice(
+        summary.ran > 0
+          ? `Ran ${summary.ran} due checkpoint${summary.ran === 1 ? "" : "s"}.`
+          : `No checkpoints due yet${summary.reason ? ` (${summary.reason})` : ""}.`,
+      );
+      await load(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not run due checkpoints.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function attachSession() {
+    setBusy("session");
+    setActionError("");
+    setNotice("");
+    try {
+      const budgetMicros = Math.round(Number(sessionBudgetInput) * 1_000_000);
+      if (!Number.isFinite(budgetMicros) || budgetMicros <= 0) {
+        throw new Error("Session budget must be a positive USD amount.");
+      }
+      const headers = operatorToken.trim()
+        ? { "X-Operator-Token": operatorToken.trim() }
+        : undefined;
+      await postJSON(
+        `/api/milestones/${id}/verification-session`,
+        {
+          session_id: sessionIdInput.trim(),
+          budget_micros: budgetMicros,
+          expires_at: sessionExpiresInput.trim() || null,
+        },
+        headers,
+      );
+      setNotice("Kite verification session attached. Paid evidence now spends only inside this budget.");
+      setSessionIdInput("");
+      await load(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not attach the verification session.");
     } finally {
       setBusy(null);
     }
@@ -280,6 +335,21 @@ function MilestoneInner() {
                         <div className="label">{node.label}</div>
                         <div className="detail">
                           {run?.detail || defaultDetail(node.kind)}
+                          {(() => {
+                            let out: any = null;
+                            try { out = run?.output_json ? JSON.parse(run.output_json) : null; } catch { out = null; }
+                            if (!out?.artifact_id || node.id !== "screenshot") return null;
+                            return (
+                              <div style={{ marginTop: "8px" }}>
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={`/api/evidence/${out.artifact_id}/image`}
+                                  alt="Captured demo screenshot"
+                                  style={{ maxWidth: "320px", width: "100%", border: "1px solid var(--line, #ddd)", borderRadius: "6px" }}
+                                />
+                              </div>
+                            );
+                          })()}
                           {run?.evidence_url ? (
                             <>
                               {" "}
@@ -599,6 +669,170 @@ function MilestoneInner() {
                 </div>
               </section>
             ) : null}
+
+            {detail.verification &&
+            (detail.verification.mode !== "instant" ||
+              detail.verification.budget_micros > 0 ||
+              detail.verification.checkpoints.length > 0 ||
+              detail.verification.expenses.length > 0) ? (
+              <section className="block">
+                <div className="block-head">
+                  <h2 className="block-title">Funded verification</h2>
+                  <span className="block-note">
+                    Kite Passport session · {detail.verification.kite_verification ?? "unconfigured"}
+                  </span>
+                </div>
+                <div className="rail-row">
+                  <span>Strategy</span>
+                  <span className="mono">{detail.verification.mode}</span>
+                </div>
+                <div className="rail-row">
+                  <span>Session</span>
+                  <span className="mono">
+                    {detail.verification.session_id ?? "none attached"}
+                    {detail.verification.expires_at
+                      ? ` · expires ${dateTime(detail.verification.expires_at)}`
+                      : ""}
+                  </span>
+                </div>
+                <div className="rail-row">
+                  <span>Budget</span>
+                  <span className="mono">
+                    ${(detail.verification.spent_micros / 1_000_000).toFixed(4)} spent of $
+                    {(detail.verification.budget_micros / 1_000_000).toFixed(4)} · $
+                    {(detail.verification.remaining_micros / 1_000_000).toFixed(4)} left
+                  </span>
+                </div>
+                {detail.verification.budget_micros > 0 ? (
+                  <div
+                    style={{
+                      height: "8px",
+                      background: "#e7e1d3",
+                      borderRadius: "4px",
+                      overflow: "hidden",
+                      margin: "6px 0 14px",
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: "100%",
+                        width: `${Math.min(
+                          100,
+                          (detail.verification.spent_micros /
+                            detail.verification.budget_micros) *
+                            100,
+                        )}%`,
+                        background: "#1a7f4b",
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                {detail.verification.checkpoints.length > 0 ? (
+                  <>
+                    <div className="receipt-label" style={{ marginTop: "8px" }}>
+                      Delivery checkpoints
+                    </div>
+                    <ul className="event-list">
+                      {detail.verification.checkpoints.map((cp) => (
+                        <li key={cp.id}>
+                          <span className="event-kind">
+                            #{cp.seq} · {cp.status}
+                          </span>
+                          Due {dateTime(cp.due_at)}
+                          {cp.completed_at ? ` · done ${dateTime(cp.completed_at)}` : ""}
+                          {cp.detail ? ` — ${cp.detail}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="form-actions" style={{ marginTop: "10px" }}>
+                      <button
+                        className="button small"
+                        onClick={runDueCheckpoints}
+                        disabled={busy !== null}
+                      >
+                        {busy === "checkpoints" ? "Running…" : "Run due checkpoints"}
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+
+                {detail.verification.expenses.length > 0 ? (
+                  <>
+                    <div className="receipt-label" style={{ marginTop: "14px" }}>
+                      Verification spending activity
+                    </div>
+                    <ul className="event-list">
+                      {detail.verification.expenses.map((expense) => (
+                        <li key={expense.id}>
+                          <span className="event-kind">
+                            {expense.kind} · {expense.status}
+                          </span>
+                          {expense.endpoint} — settled $
+                          {(expense.settled_micros / 1_000_000).toFixed(4)}
+                          {expense.payment_ref ? ` · ${expense.payment_ref}` : ""} ·{" "}
+                          {dateTime(expense.created_at)}
+                          {expense.detail ? ` — ${expense.detail}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : null}
+
+                <div className="approve-box" style={{ marginTop: "16px" }}>
+                  <p>
+                    Attach an operator-approved Kite Passport spending session.
+                    Create one locally with{" "}
+                    <span className="mono">
+                      kpass session create --separate --max-total-amount …
+                    </span>{" "}
+                    and approve it with your passkey; Tranche then spends only
+                    inside this milestone budget. The operator token field in the
+                    payment rail applies here too.
+                  </p>
+                  <div className="form-grid">
+                    <div className="field">
+                      <label htmlFor="session-id">Passport session id</label>
+                      <input
+                        id="session-id"
+                        value={sessionIdInput}
+                        onChange={(e) => setSessionIdInput(e.target.value)}
+                        placeholder="session id from kpass session create"
+                        autoComplete="off"
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="session-budget">Budget (USDC)</label>
+                      <input
+                        id="session-budget"
+                        value={sessionBudgetInput}
+                        onChange={(e) => setSessionBudgetInput(e.target.value)}
+                        inputMode="decimal"
+                      />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="session-expires">
+                      Session expires (RFC3339, optional)
+                    </label>
+                    <input
+                      id="session-expires"
+                      value={sessionExpiresInput}
+                      onChange={(e) => setSessionExpiresInput(e.target.value)}
+                      placeholder="2026-12-31T00:00:00Z"
+                      autoComplete="off"
+                    />
+                  </div>
+                  <button
+                    className="button small"
+                    onClick={attachSession}
+                    disabled={busy !== null || !sessionIdInput.trim()}
+                  >
+                    {busy === "session" ? "Attaching…" : "Attach verification session"}
+                  </button>
+                </div>
+              </section>
+            ) : null}
           </div>
 
           <aside className="detail-rail">
@@ -683,7 +917,10 @@ function MilestoneInner() {
                     </div>
                   ) : null}
                   {payment.status === "held" &&
-                  detail.verdict?.serv.decision === "accept" ? (
+                  detail.verdict?.serv.decision === "accept" &&
+                  !(detail.verification?.checkpoints ?? []).some(
+                    (c) => c.status === "scheduled" || c.status === "running",
+                  ) ? (
                     <div className="approve-box">
                       <p>
                         The reasoning accepted the work, but the payment policy

@@ -64,6 +64,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/payments/{id}/kite-status", post(api::kite_status))
         .route("/payments/{id}/kite-retry", post(api::kite_retry))
         .route("/payments/{id}/approve", post(api::approve_payment))
+        .route("/milestones/{id}/verification-session", post(api::attach_verification_session))
+        .route("/milestones/{id}/checkpoints/run-due", post(api::run_due_checkpoints))
+        .route("/evidence/{id}/image", get(api::evidence_image))
         .route("/receipts/{slug}", get(api::receipt_detail))
         .route("/receipts/{slug}/proof", get(api::receipt_proof));
 

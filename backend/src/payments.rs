@@ -19,6 +19,7 @@ pub async fn settle(
     amount_cents: i64,
     currency: &str,
     recipient: &str,
+    recipient_address: Option<&str>,
     milestone_title: &str,
 ) -> Settlement {
     match cfg.mode {
@@ -46,6 +47,7 @@ pub async fn settle(
                     amount_cents,
                     currency,
                     recipient,
+                    recipient_address,
                     milestone_title,
                 )
                 .await
@@ -63,6 +65,14 @@ pub async fn settle(
     }
 }
 
+/// Stable per-payment idempotency key: retries of the same payment reuse
+/// it, so the Passport backend can deduplicate instead of double-paying.
+pub fn payout_idempotency_key(payment_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("tranche-payout|{payment_id}").as_bytes());
+    hex::encode(hasher.finalize())[..32].to_string()
+}
+
 async fn run_payout_command(
     command: &str,
     cfg: &KiteConfig,
@@ -70,14 +80,17 @@ async fn run_payout_command(
     amount_cents: i64,
     currency: &str,
     recipient: &str,
+    recipient_address: Option<&str>,
     milestone_title: &str,
 ) -> Settlement {
     let mut child = tokio::process::Command::new(command);
     child
         .env("TRANCHE_PAYMENT_ID", payment_id)
+        .env("TRANCHE_IDEMPOTENCY_KEY", payout_idempotency_key(payment_id))
         .env("TRANCHE_AMOUNT_CENTS", amount_cents.to_string())
         .env("TRANCHE_CURRENCY", currency)
         .env("TRANCHE_RECIPIENT", recipient)
+        .env("TRANCHE_RECIPIENT_ADDRESS", recipient_address.unwrap_or_default())
         .env("TRANCHE_MILESTONE", milestone_title)
         .env("TRANCHE_PAYEE", cfg.payee.clone().unwrap_or_default())
         .stdout(std::process::Stdio::piped())
@@ -149,6 +162,27 @@ mod tests {
     }
 
     #[test]
+    fn unrecognized_output_is_not_treated_as_settled() {
+        let junk = parse_payout_output(r#"{"note":"something happened"}"#, "base");
+        assert_eq!(junk.status, "failed");
+        let failed = parse_payout_output(r#"{"status":"error","message":"insufficient funds"}"#, "base");
+        assert_eq!(failed.status, "failed");
+    }
+
+    #[test]
+    fn payout_idempotency_key_is_stable() {
+        assert_eq!(
+            payout_idempotency_key("pay_1"),
+            payout_idempotency_key("pay_1")
+        );
+        assert_ne!(
+            payout_idempotency_key("pay_1"),
+            payout_idempotency_key("pay_2")
+        );
+        assert_eq!(payout_idempotency_key("pay_1").len(), 32);
+    }
+
+    #[test]
     fn hash_only_passport_send_gets_a_base_explorer_link() {
         let hash = "0xe5f507ebceb3ca54f78ba5815b9e069e0703c022bd96a8426c2e570016bea301";
         let out = format!(r#"{{"status":"success","transaction_hash":"{hash}"}}"#);
@@ -191,6 +225,26 @@ fn parse_payout_output(stdout: &str, chain: &str) -> Settlement {
             note: "Payout created. Approve it with the operator passkey in Kite Passport, then check the approval status.".into(),
         };
     }
+    // Strict settled check: a bare non-pending reply is not a settlement.
+    // We require either an explicit success status or a 66-char tx hash.
+    let status_field = receipt
+        .get("status")
+        .or_else(|| receipt.get("state"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let explicit_success = ["success", "settled", "completed", "complete"].contains(&status_field.as_str());
+    if !status_field.is_empty() && !explicit_success {
+        return Settlement {
+            rail: "kite_passport".into(),
+            status: "failed".into(),
+            tx_ref: request_id.clone(),
+            explorer_url: None,
+            session_ref: request_id,
+            approval_url: None,
+            note: format!("Payout adapter reported status `{status_field}`; not treated as settled."),
+        };
+    }
     let tx_ref = receipt
         .get("tx_ref")
         .or_else(|| receipt.get("txHash"))
@@ -207,6 +261,21 @@ fn parse_payout_output(stdout: &str, chain: &str) -> Settlement {
                 Some(stdout.lines().next().unwrap_or("").to_string())
             }
         });
+    let looks_like_tx = tx_ref
+        .as_deref()
+        .map(|tx| tx.len() == 66 && tx.starts_with("0x"))
+        .unwrap_or(false);
+    if !explicit_success && !looks_like_tx {
+        return Settlement {
+            rail: "kite_passport".into(),
+            status: "failed".into(),
+            tx_ref: request_id.clone(),
+            explorer_url: None,
+            session_ref: request_id,
+            approval_url: None,
+            note: "Payout adapter output carried no success status or transaction hash; not treated as settled.".into(),
+        };
+    }
     let explorer_url = receipt
         .get("explorer_url")
         .and_then(serde_json::Value::as_str)

@@ -32,6 +32,8 @@ export interface MilestoneSummary {
   ceiling_cents: number;
   currency: string;
   state: MilestoneState;
+  verification_mode: string;
+  verification_budget_micros: number;
   created_at: string;
   updated_at: string;
   program_name: string;
@@ -50,6 +52,8 @@ export interface EngineReport {
   judge?: string;
   judge_model?: string;
   judge_provider?: string | null;
+  kite_verification?: string;
+  kite_verification_session_env?: boolean;
   payment_rail: "kite_passport" | "ledger";
   assurance_policy: {
     medium_may_release: boolean;
@@ -140,9 +144,15 @@ export interface MilestoneDetail {
     ceiling_cents: number;
     currency: string;
     state: MilestoneState;
+    builder_address: string | null;
+    verification_mode: string;
+    verification_budget_micros: number;
+    verification_session_id: string | null;
+    verification_expires_at: string | null;
     created_at: string;
     updated_at: string;
   };
+  verification?: VerificationSummary;
   graph: AcceptanceGraph;
   sample: Evidence | null;
   submission: {
@@ -171,6 +181,48 @@ export interface MilestoneDetail {
     tranche_cents: number;
     currency: string;
   };
+}
+
+export interface VerificationExpense {
+  id: string;
+  milestone_id: string;
+  submission_id: string | null;
+  checkpoint_id: string | null;
+  kind: string;
+  service_id: string;
+  endpoint: string;
+  idempotency_key: string;
+  requested_micros: number;
+  settled_micros: number;
+  status: string;
+  payment_ref: string | null;
+  artifact_id: string | null;
+  detail: string;
+  created_at: string;
+}
+
+export interface VerificationCheckpoint {
+  id: string;
+  milestone_id: string;
+  submission_id: string;
+  seq: number;
+  due_at: string;
+  status: string;
+  detail: string;
+  created_at: string;
+  completed_at: string | null;
+}
+
+export interface VerificationSummary {
+  mode: string;
+  budget_micros: number;
+  spent_micros: number;
+  remaining_micros: number;
+  session_id: string | null;
+  expires_at: string | null;
+  kite_verification?: string;
+  expenses: VerificationExpense[];
+  checkpoints: VerificationCheckpoint[];
 }
 
 export interface MilestoneListResponse {
@@ -207,10 +259,22 @@ export interface ProofReceipt {
     amount_cents: number;
     currency: string;
   } | null;
+  verification?: {
+    mode: string;
+    budget_micros: number;
+    spent_micros: number;
+    remaining_micros: number;
+    session_id: string | null;
+    expires_at: string | null;
+    builder_address: string | null;
+    expenses: VerificationExpense[];
+    checkpoints: VerificationCheckpoint[];
+  };
   costs_usd: {
     total: number;
     serv_review: number;
     independent_judge: number;
+    kite_x402?: number;
     currency: string;
   };
   hash_input: string;

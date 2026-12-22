@@ -76,6 +76,42 @@ release policy.
 The product primitive is **payment conditioned on multi-layer proof**, not
 "AI plus escrow."
 
+## 3.1 Funded verification (Kite Passport spending sessions)
+
+Tranche can spend a small, operator-approved verification budget through Kite
+Passport before any milestone money moves:
+
+- **Verification budget.** Each milestone can carry a USD-micro budget, a
+  verification mode (`instant`, `demo`, or `watch`), and a per-milestone
+  builder payout address. The operator attaches an already passkey-approved
+  Kite Passport spending session (`POST /api/milestones/{id}/verification-session`,
+  operator-token protected). Tranche records the session reference and
+  enforces the budget, expiry, and catalog allowlist before every paid call.
+- **Paid evidence nodes.** Funded graphs (v3) add two x402 catalog nodes before
+  SERV review: rendered page content (`web.cyberwarex.com/fetch`, $0.002) and a
+  real-browser screenshot (`web.cyberwarex.com/screenshot`, $0.005). The
+  adapter (`scripts/kite_evidence.sh`) runs `kpass session execute` with a
+  stable per-checkpoint idempotency key. Every attempt — settled, skipped, or
+  failed — is written to the expense ledger. Skips never spend and never bounce
+  a milestone; SERV sees the outcome as a fact.
+- **Delivery checkpoints.** In `demo` (≈20s/45s) or `watch` (6h/24h) mode an
+  accepted verdict does not settle immediately. The payment is held while
+  scheduled checkpoints re-run the free demo check and, on funded graphs,
+  re-collect paid evidence inside the remaining budget. When the last checkpoint
+  passes, the held payment settles through the normal rail; a failed checkpoint
+  leaves it held for a human. Operator approval and Kite retries refuse to
+  settle early while checkpoints are pending.
+- **Proof receipt v2.** Receipts include the verification mode, budget, spend
+  ledger, and checkpoint timeline; `proof_hash` covers them, and
+  `costs_usd.total` = SERV review + independent judge + settled Kite x402 spend.
+- **Safeguards.** Paid evidence is skipped (labeled, no spend) when no session
+  is attached, the session expired, or the remaining budget is below catalog
+  price. Payouts use the per-milestone builder address, a stable idempotency
+  key, and strict settled-output parsing.
+
+Env: `KITE_VERIFICATION_COMMAND`, `EVIDENCE_DIR`, optional
+`KITE_VERIFICATION_SESSION_ID` (server default session).
+
 ## 4. The core workflow
 
 1. **Operator publishes the graph.** Criteria, tranche, and ceiling are stored

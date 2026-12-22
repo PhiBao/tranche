@@ -37,6 +37,18 @@ Chained the two graphs end-to-end: Graph A's raw `verification_packet` (score-no
 
 Portable proof receipts + verification-cost transparency. Every receipt now embeds a `proof` artifact (`tranche-proof-receipt/v1`, also at `GET /api/receipts/{slug}/proof`): verdicts, evidence/graph hashes, SERV graph run ids + policy agreement, settlement, and a per-node cost roll-up (SERV review vs independent judge; script nodes $0). `proof_hash` is a SHA-256 fingerprint over a fixed-order canonical string included as `hash_input` in the artifact (integrity fingerprint, not a signature). Receipt UI gained a "Portable proof" section with Download proof JSON + Copy proof link, and the judge cost on the verdict column. Local live proof: ms_reference released/high, total verification cost $0.005377 (SERV $0.004349 + judge $0.001028); hash recomputed externally and matched. 42 Rust tests pass (2 new proof tests). Also swapped the stale `reppo` criteria keyword for `fortytwo` in graph compilation.
 
+## Week 4 shipped (Dec 22): Funded verification
+
+Deepened the Kite integration beyond payout:
+
+- **Kite Passport spending sessions** attached per milestone with a hard USD-micro budget, expiry, and operator-token protection (`POST /api/milestones/{id}/verification-session`).
+- **Paid x402 evidence nodes** (`rendered` via web.cyberwarex.com/fetch $0.002, `screenshot` via web.cyberwarex.com/screenshot $0.005) added to funded graphs (v3) before SERV review; adapter `scripts/kite_evidence.sh` uses `kpass session execute` with a stable per-checkpoint idempotency key and writes every attempt to a `verification_expenses` ledger.
+- **Delivery checkpoints** (`demo` ≈20s/45s, `watch` 6h/24h): accepted verdicts hold the payment until scheduled checkpoints pass; a worker/endpoint (`POST /api/milestones/{id}/checkpoints/run-due`) re-runs the free demo check plus paid evidence inside the remaining budget, then settles the held payment. Approval/Kite retry refuse early settlement while checkpoints are pending.
+- **Proof receipt v2** includes mode, budget, spend ledger, checkpoints; `costs_usd.total` includes settled Kite x402 spend.
+- **Safeguards**: per-milestone builder address, stable payout idempotency key, strict settled parsing, budget/expiry/unconfigured skips with zero spend, checkpoint claim atomicity + restart recovery.
+- **Verified locally with a stubbed `kpass`** (no real spend): demo-mode funded run settled $0.021 across initial + 2 checkpoints, proof v2 hash recomputed, screenshot served; budget-cap test settled $0.002 and skipped the $0.005 screenshot with no overspend. 47 Rust tests pass.
+- Fly deploy has `KITE_VERIFICATION_COMMAND=/app/scripts/kite_evidence.sh` and `EVIDENCE_DIR=/data/evidence`; paid evidence stays `unconfigured`/skipped (zero spend) until an operator attaches a real passkey-approved session.
+
 ## Still to do in December
 
 1. **(Done Dec 12)** SERV key set + live-verified. independent judge standard API path wired Dec 12 (`live_api`, `/api/v1/agents/evals`, Bearer `rk_` key): local seeded run settled independent judge accept 99/100 (`cmxkhni9j000108l4sr5ynus7`), final `release/high`, receipt `4h8n6kc4qn79` (local DB). Same 440-credit cost; threshold gate + daily cap apply.
@@ -59,7 +71,7 @@ Public image: https://github.com/PhiBao/tranche/raw/main/docs/submission/graphs/
 
 ## X post #2 — draft ready (post by Dec 28)
 
-See `docs/submission/x-post-2026-12-28-week3.md` (portable proof receipts + December build recap).
+See `docs/submission/x-post-2026-12-28-week3.md` (funded verification flagship + December build recap).
 
 ## Claim form fields (submit end of month)
 

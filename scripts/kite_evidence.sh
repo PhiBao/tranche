@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Kite Passport paid-evidence adapter for Tranche.
+#
+# Tranche calls this script with:
+#   KITE_SESSION_ID        Passport spending session approved by the operator
+#   KITE_EVIDENCE_KIND     rendered | screenshot
+#   KITE_TARGET_URL        builder demo URL to collect evidence for
+#   KITE_IDEMPOTENCY_KEY   stable per-checkpoint key (sent to Passport)
+#   KITE_EVIDENCE_DIR      directory artifact files are written to
+#
+# Catalog allowlist (fixed; the target URL is data, never the endpoint):
+#   rendered   GET web.cyberwarex.com/fetch?url=&format=markdown     $0.002
+#   screenshot GET web.cyberwarex.com/screenshot?url=&fullpage=false $0.005
+#
+# Prints one normalized JSON object for the backend:
+#   {"status":"settled|failed","cost_micros":N,"payment_ref":..,
+#    "file_name":..,"detail":".."}
+# Handled merchant failures still exit 0 with status=failed so the backend
+# records them in the expense ledger instead of crashing verification.
+
+set -uo pipefail
+
+kind="${KITE_EVIDENCE_KIND:?KITE_EVIDENCE_KIND is required}"
+target="${KITE_TARGET_URL:?KITE_TARGET_URL is required}"
+session_id="${KITE_SESSION_ID:?KITE_SESSION_ID is required}"
+idem="${KITE_IDEMPOTENCY_KEY:?KITE_IDEMPOTENCY_KEY is required}"
+out_dir="${KITE_EVIDENCE_DIR:-data/evidence}"
+
+emit_failed() {
+  jq -n --arg d "$1" '{status:"failed", cost_micros:0, detail:$d}'
+  exit 0
+}
+
+command -v kpass >/dev/null 2>&1 || emit_failed "kpass is not installed"
+mkdir -p "$out_dir" || emit_failed "cannot create evidence directory"
+
+encoded="$(printf '%s' "$target" | jq -Rr '@uri')"
+
+case "$kind" in
+  rendered)
+    merchant_url="https://web.cyberwarex.com/fetch?url=${encoded}&format=markdown"
+    price_micros=2000
+    ext="md"
+    ;;
+  screenshot)
+    merchant_url="https://web.cyberwarex.com/screenshot?url=${encoded}&fullpage=false&width=1280"
+    price_micros=5000
+    ext="png"
+    ;;
+  *)
+    emit_failed "unknown evidence kind: $kind"
+    ;;
+esac
+
+raw_file="$(mktemp)"
+trap 'rm -f "$raw_file"' EXIT
+
+if ! KPASS_NO_BROWSER=1 kpass session execute \
+      --no-interactive \
+      --session-id "$session_id" \
+      --url "$merchant_url" \
+      --method GET \
+      --idempotency-key "$idem" \
+      --output json >"$raw_file" 2>/tmp/kite-evidence.err; then
+  detail="$(jq -r '.user_message // .hint // .error // empty' "$raw_file" 2>/dev/null)"
+  [ -n "$detail" ] || detail="$(head -c 300 /tmp/kite-evidence.err 2>/dev/null)"
+  emit_failed "kpass session execute failed: ${detail:-no detail}"
+fi
+
+# The execute envelope carries the merchant body base64-encoded
+# (x402.response_body_base64); fall back to a parsed body when present.
+body_b64="$(jq -r '.x402.response_body_base64 // .response_body_base64 // empty' "$raw_file")"
+body_file="$(mktemp)"
+if [ -n "$body_b64" ]; then
+  printf '%s' "$body_b64" | base64 -d >"$body_file" 2>/dev/null \
+    || emit_failed "could not decode merchant response body"
+else
+  jq -c '.x402.parsed_response_body // .parsed_response_body // .response_body // empty' "$raw_file" >"$body_file" 2>/dev/null
+  [ -s "$body_file" ] || emit_failed "execute response carried no merchant body"
+fi
+
+file_name="${idem}.${ext}"
+out_path="${out_dir}/${file_name}"
+
+if [ "$kind" = "rendered" ]; then
+  if jq -e '.content' "$body_file" >/dev/null 2>&1; then
+    jq -r '.content' "$body_file" >"$out_path"
+  else
+    cp "$body_file" "$out_path"
+  fi
+else
+  if jq -e '.png_base64' "$body_file" >/dev/null 2>&1; then
+    jq -r '.png_base64' "$body_file" | base64 -d >"$out_path" 2>/dev/null \
+      || emit_failed "could not decode screenshot png_base64"
+  else
+    cp "$body_file" "$out_path"
+  fi
+fi
+rm -f "$body_file"
+
+payment_ref="$(jq -r '.payment_id // .x402.payment_id // .x402.paymentId // .id // empty' "$raw_file")"
+
+jq -n \
+  --argjson cost "$price_micros" \
+  --arg ref "$payment_ref" \
+  --arg file "$file_name" \
+  --arg kind "$kind" \
+  '{
+     status: "settled",
+     cost_micros: $cost,
+     payment_ref: (if $ref == "" then null else $ref end),
+     file_name: $file,
+     detail: ("paid evidence collected (" + $kind + ")")
+   }'

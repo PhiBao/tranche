@@ -23,9 +23,59 @@ pub struct MilestoneRow {
     pub currency: String,
     pub state: String,
     pub sample_json: String,
+    pub builder_address: Option<String>,
+    pub verification_mode: String,
+    pub verification_budget_micros: i64,
+    pub verification_session_id: Option<String>,
+    pub verification_expires_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub program_name: String,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct VerificationExpenseRow {
+    pub id: String,
+    pub milestone_id: String,
+    pub submission_id: Option<String>,
+    pub checkpoint_id: Option<String>,
+    pub kind: String,
+    pub service_id: String,
+    pub endpoint: String,
+    pub idempotency_key: String,
+    pub requested_micros: i64,
+    pub settled_micros: i64,
+    pub status: String,
+    pub payment_ref: Option<String>,
+    pub artifact_id: Option<String>,
+    pub detail: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct VerificationCheckpointRow {
+    pub id: String,
+    pub milestone_id: String,
+    pub submission_id: String,
+    pub seq: i64,
+    pub due_at: String,
+    pub status: String,
+    pub detail: String,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct EvidenceArtifactRow {
+    pub id: String,
+    pub milestone_id: String,
+    pub submission_id: Option<String>,
+    pub kind: String,
+    pub mime: String,
+    pub sha256: String,
+    pub file_name: String,
+    pub byte_len: i64,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -40,6 +90,8 @@ pub struct MilestoneListRow {
     pub created_at: String,
     pub updated_at: String,
     pub program_name: String,
+    pub verification_mode: String,
+    pub verification_budget_micros: i64,
     pub submission_count: i64,
     pub last_decision: Option<String>,
     pub last_payment_status: Option<String>,
@@ -137,7 +189,8 @@ pub async fn list_milestones(pool: &SqlitePool) -> Result<Vec<MilestoneListRow>,
     sqlx::query_as::<_, MilestoneListRow>(
         r#"SELECT
             m.id, m.title, m.builder, m.amount_cents, m.ceiling_cents, m.currency,
-            m.state, m.created_at, m.updated_at, p.name AS program_name,
+            m.state, m.verification_mode, m.verification_budget_micros,
+            m.created_at, m.updated_at, p.name AS program_name,
             (SELECT COUNT(*) FROM submissions s WHERE s.milestone_id = m.id) AS submission_count,
             (SELECT v.final_decision FROM verdicts v
                 JOIN submissions s ON s.id = v.submission_id
@@ -334,4 +387,59 @@ pub async fn add_event(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub async fn expenses_for_milestone(
+    pool: &SqlitePool,
+    milestone_id: &str,
+) -> Result<Vec<VerificationExpenseRow>, sqlx::Error> {
+    sqlx::query_as::<_, VerificationExpenseRow>(
+        "SELECT * FROM verification_expenses WHERE milestone_id = ? ORDER BY created_at ASC, rowid ASC",
+    )
+    .bind(milestone_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn spent_micros(pool: &SqlitePool, milestone_id: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COALESCE(SUM(settled_micros), 0) FROM verification_expenses WHERE milestone_id = ? AND status = 'settled'",
+    )
+    .bind(milestone_id)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn checkpoints_for_milestone(
+    pool: &SqlitePool,
+    milestone_id: &str,
+) -> Result<Vec<VerificationCheckpointRow>, sqlx::Error> {
+    sqlx::query_as::<_, VerificationCheckpointRow>(
+        "SELECT * FROM verification_checkpoints WHERE milestone_id = ? ORDER BY seq ASC, created_at ASC",
+    )
+    .bind(milestone_id)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn artifact_by_id(
+    pool: &SqlitePool,
+    id: &str,
+) -> Result<Option<EvidenceArtifactRow>, sqlx::Error> {
+    sqlx::query_as::<_, EvidenceArtifactRow>("SELECT * FROM evidence_artifacts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn expense_by_idempotency(
+    pool: &SqlitePool,
+    key: &str,
+) -> Result<Option<VerificationExpenseRow>, sqlx::Error> {
+    sqlx::query_as::<_, VerificationExpenseRow>(
+        "SELECT * FROM verification_expenses WHERE idempotency_key = ?",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
 }

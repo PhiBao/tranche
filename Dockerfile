@@ -27,7 +27,7 @@ WORKDIR /app
 COPY --from=backend /app/target/release/tranche ./tranche
 COPY --from=frontend /app/frontend/out ./frontend/out
 COPY scripts ./scripts
-RUN chmod +x ./scripts/kite_payout.sh ./scripts/kite_status.sh ./scripts/entry.sh && mkdir -p /data
+RUN chmod +x ./scripts/kite_payout.sh ./scripts/kite_status.sh ./scripts/kite_evidence.sh ./scripts/entry.sh && mkdir -p /data
 ENV BIND_ADDR=0.0.0.0:8080 \
     DATABASE_URL=sqlite:///data/tranche.db?mode=rwc \
     DATABASE_MAX_CONNECTIONS=5 \

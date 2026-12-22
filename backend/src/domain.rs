@@ -103,6 +103,14 @@ impl AcceptanceGraph {
 /// deciding which checks exist. Operators can see and audit the graph before
 /// any work is submitted.
 pub fn compile_criteria(criteria: &str) -> AcceptanceGraph {
+    compile_criteria_with(criteria, false)
+}
+
+/// `funded` graphs add paid Kite x402 evidence nodes (rendered content +
+/// screenshot) before the SERV review node. They only spend when a funded
+/// verification session is attached to the milestone; otherwise they report
+/// as unconfigured warnings.
+pub fn compile_criteria_with(criteria: &str, funded: bool) -> AcceptanceGraph {
     let lower = criteria.to_ascii_lowercase();
     let mut tokens: Vec<String> = Vec::new();
 
@@ -213,8 +221,36 @@ pub fn compile_criteria(criteria: &str) -> AcceptanceGraph {
         );
     }
 
+    if funded {
+        // Paid evidence runs after the free demo check and before SERV
+        // judgment, so SERV sees the purchased evidence as script facts.
+        let review_pos = nodes.iter().position(|n| n.id == "review").unwrap_or(nodes.len());
+        nodes.insert(
+            review_pos,
+            GraphNode {
+                id: "screenshot".into(),
+                kind: NodeKind::External,
+                label: "Visual evidence captured (Kite x402)".into(),
+                check: Some("kite_screenshot".into()),
+                tokens: vec![],
+                hint: None,
+            },
+        );
+        nodes.insert(
+            review_pos,
+            GraphNode {
+                id: "rendered".into(),
+                kind: NodeKind::External,
+                label: "Demo renders meaningful content (Kite x402)".into(),
+                check: Some("kite_render".into()),
+                tokens: vec![],
+                hint: None,
+            },
+        );
+    }
+
     AcceptanceGraph {
-        version: 2,
+        version: if funded { 3 } else { 2 },
         criteria: criteria.trim().to_string(),
         nodes,
     }
@@ -392,6 +428,28 @@ mod tests {
         assert_eq!(graph.version, 2);
         assert!(graph.nodes.iter().any(|n| n.id == "review"));
         assert!(graph.nodes.iter().any(|n| n.id == "safety"));
+    }
+
+    #[test]
+    fn funded_graph_adds_paid_evidence_before_review() {
+        let graph = compile_criteria_with(
+            "The repository is public. The live demo renders in a real browser across checkpoints.",
+            true,
+        );
+        assert_eq!(graph.version, 3);
+        let ids: Vec<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
+        let rendered = ids.iter().position(|id| *id == "rendered").unwrap();
+        let shot = ids.iter().position(|id| *id == "screenshot").unwrap();
+        let review = ids.iter().position(|id| *id == "review").unwrap();
+        assert!(rendered < review && shot < review);
+        assert_eq!(
+            graph.nodes[rendered].check.as_deref(),
+            Some("kite_render")
+        );
+        // Unfunded graphs stay v2 without paid nodes.
+        let plain = compile_criteria("The repository is public. The live demo responds.");
+        assert_eq!(plain.version, 2);
+        assert!(!plain.nodes.iter().any(|n| n.id == "rendered"));
     }
 
     #[test]

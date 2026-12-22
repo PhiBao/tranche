@@ -2,7 +2,7 @@ use crate::domain::{
     compile_criteria, AcceptanceGraph, Assurance, Evidence, FinalDecision, IndependentVerdict,
     NodeKind, ServVerdict,
 };
-use crate::integrations::{github, judge, serv};
+use crate::integrations::{github, judge, kite_evidence, serv};
 use crate::payments;
 use crate::store;
 use crate::AppState;
@@ -57,6 +57,9 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
     }
 
     let mut script_facts: Vec<serv::ScriptFact> = Vec::new();
+    // Script-only statuses gate the release; paid-evidence outcomes also
+    // enter `script_facts` (so SERV sees them) but must not bounce alone.
+    let mut script_statuses: Vec<&'static str> = Vec::new();
     let mut readme_excerpt = String::new();
     let mut serv_verdict: Option<ServVerdict> = None;
     let mut serv_engine = "unavailable".to_string();
@@ -187,6 +190,12 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                     }
                 }
             }
+            (NodeKind::External, Some("kite_render")) => {
+                paid_evidence_outcome(&state, &milestone, &submission.id, None, "initial", kite_evidence::EvidenceKind::Rendered, &evidence.demo_url, started).await
+            }
+            (NodeKind::External, Some("kite_screenshot")) => {
+                paid_evidence_outcome(&state, &milestone, &submission.id, None, "initial", kite_evidence::EvidenceKind::Screenshot, &evidence.demo_url, started).await
+            }
             (NodeKind::External, Some("reppo_eval" | "judge_eval")) => {
                 let trace = serde_json::to_string_pretty(&json!({
                     "milestone": milestone.title,
@@ -254,6 +263,13 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
         };
 
         if node.kind == NodeKind::Script {
+            script_statuses.push(outcome.status);
+            script_facts.push(serv::ScriptFact {
+                node_id: node.id.clone(),
+                status: outcome.status.to_string(),
+                detail: outcome.detail.clone(),
+            });
+        } else if matches!(node.id.as_str(), "rendered" | "screenshot") {
             script_facts.push(serv::ScriptFact {
                 node_id: node.id.clone(),
                 status: outcome.status.to_string(),
@@ -264,7 +280,8 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
         update_node(&state, &submission.id, &node.id, &outcome).await?;
     }
 
-    let scripts_all_pass = script_facts.iter().all(|fact| fact.status == "pass");
+    let scripts_all_pass =
+        !script_statuses.is_empty() && script_statuses.iter().all(|s| *s == "pass");
     let serv = serv_verdict.unwrap_or(ServVerdict {
         decision: "revise".into(),
         score: 0,
@@ -432,6 +449,13 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
 
     match final_decision {
         FinalDecision::Release => {
+            // Funded verification: an accepted verdict is not yet delivery.
+            // In watch/demo mode the payment waits for the remaining
+            // delivery checkpoints instead of settling immediately.
+            if milestone.verification_mode != "instant" {
+                hold_for_checkpoints(&state, &milestone, &submission, &payment_id).await?;
+                return Ok(());
+            }
             sqlx::query(
                 "INSERT INTO payments (id, submission_id, amount_cents, currency, rail, status, note, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 'Release approved by policy; settlement in progress.', ?)",
             )            .bind(&payment_id)
@@ -449,6 +473,7 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
                 milestone.amount_cents,
                 &milestone.currency,
                 &submission.builder,
+                milestone.builder_address.as_deref(),
                 &milestone.title,
             )
             .await;
@@ -552,6 +577,299 @@ pub async fn run(state: AppState, submission_id: String) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Delivery checkpoint offsets after the initial verification, by mode.
+/// Demo mode keeps a live walkthrough under a minute; watch mode is the
+/// production shape (6h and 24h).
+pub fn checkpoint_offsets(mode: &str) -> Vec<(i64, chrono::Duration)> {
+    match mode {
+        "demo" => vec![
+            (2, chrono::Duration::seconds(20)),
+            (3, chrono::Duration::seconds(45)),
+        ],
+        "watch" => vec![
+            (2, chrono::Duration::hours(6)),
+            (3, chrono::Duration::hours(24)),
+        ],
+        _ => vec![],
+    }
+}
+
+async fn paid_evidence_outcome(
+    state: &AppState,
+    milestone: &store::MilestoneRow,
+    submission_id: &str,
+    checkpoint_id: Option<&str>,
+    checkpoint_key: &str,
+    kind: kite_evidence::EvidenceKind,
+    demo_url: &str,
+    started: std::time::Instant,
+) -> NodeOutcome {
+    match kite_evidence::collect(
+        state,
+        milestone,
+        submission_id,
+        checkpoint_id,
+        checkpoint_key,
+        kind,
+        demo_url,
+    )
+    .await
+    {
+        Ok(outcome) => NodeOutcome {
+            status: outcome.status,
+            detail: outcome.detail,
+            evidence_url: Some(demo_url.to_string()),
+            cost_usd: outcome.cost_usd,
+            latency_ms: started.elapsed().as_millis() as i64,
+            output: outcome.output,
+        },
+        Err(error) => NodeOutcome {
+            status: "warn",
+            detail: format!("Paid evidence collection errored: {error}. No funds are assumed spent."),
+            evidence_url: Some(demo_url.to_string()),
+            cost_usd: 0.0,
+            latency_ms: started.elapsed().as_millis() as i64,
+            output: None,
+        },
+    }
+}
+
+async fn hold_for_checkpoints(
+    state: &AppState,
+    milestone: &store::MilestoneRow,
+    submission: &store::SubmissionRow,
+    payment_id: &str,
+) -> anyhow::Result<()> {
+    let offsets = checkpoint_offsets(&milestone.verification_mode);
+    let total = 1 + offsets.len() as i64;
+    sqlx::query(
+        "INSERT INTO payments (id, submission_id, amount_cents, currency, rail, status, note, created_at) VALUES (?, ?, ?, ?, ?, 'held', ?, ?)",
+    )
+    .bind(payment_id)
+    .bind(&submission.id)
+    .bind(milestone.amount_cents)
+    .bind(&milestone.currency)
+    .bind(state.cfg.kite.label())
+    .bind(format!(
+        "Accepted by policy. Waiting for delivery checkpoints (1/{total} passed); funds stay held until the window completes."
+    ))
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(&state.pool)
+    .await?;
+
+    let now = chrono::Utc::now();
+    sqlx::query(
+        "INSERT OR IGNORE INTO verification_checkpoints (id, milestone_id, submission_id, seq, due_at, status, detail, created_at, completed_at) \
+         VALUES (?, ?, ?, 1, ?, 'passed', 'Initial verification passed.', ?, ?)",
+    )
+    .bind(format!("vcp_{}", uuid::Uuid::new_v4().simple()))
+    .bind(&milestone.id)
+    .bind(&submission.id)
+    .bind(now.to_rfc3339())
+    .bind(now.to_rfc3339())
+    .bind(now.to_rfc3339())
+    .execute(&state.pool)
+    .await?;
+    for (seq, offset) in &offsets {
+        sqlx::query(
+            "INSERT OR IGNORE INTO verification_checkpoints (id, milestone_id, submission_id, seq, due_at, status, detail, created_at) \
+             VALUES (?, ?, ?, ?, ?, 'scheduled', 'Awaiting delivery checkpoint.', ?)",
+        )
+        .bind(format!("vcp_{}", uuid::Uuid::new_v4().simple()))
+        .bind(&milestone.id)
+        .bind(&submission.id)
+        .bind(seq)
+        .bind((now + *offset).to_rfc3339())
+        .bind(now.to_rfc3339())
+        .execute(&state.pool)
+        .await?;
+    }
+
+    store::set_state(&state.pool, &milestone.id, "needs_review").await?;
+    ensure_receipt(state, &submission.id, &milestone.id).await?;
+    store::add_event(
+        &state.pool,
+        &milestone.id,
+        "checkpoints_scheduled",
+        &format!(
+            "Verdict accepted. {} delivery checkpoints scheduled; payment held until the window completes.",
+            offsets.len()
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Runs every due delivery checkpoint for a milestone's latest submission.
+///
+/// Free checks always run. Paid evidence re-runs only on funded graphs and
+/// only inside the attached Kite session budget (see `kite_evidence`).
+/// When the last checkpoint passes, the held payment settles through the
+/// normal rail. A failed checkpoint leaves the payment held for a human.
+pub async fn run_due_checkpoints(state: &AppState, milestone_id: &str) -> anyhow::Result<Value> {
+    let milestone = store::get_milestone(&state.pool, milestone_id).await?;
+    let submission = match store::latest_submission(&state.pool, milestone_id).await? {
+        Some(s) => s,
+        None => return Ok(json!({"ran": 0, "reason": "no submission"})),
+    };
+    let payment = match store::payment_for(&state.pool, &submission.id).await? {
+        Some(p) if p.status == "held" => p,
+        _ => return Ok(json!({"ran": 0, "reason": "no held payment awaiting checkpoints"})),
+    };
+    let evidence: Evidence = serde_json::from_str(&submission.evidence_json).unwrap_or_default();
+    let graph: AcceptanceGraph = serde_json::from_str(&milestone.graph_json)
+        .unwrap_or_else(|_| compile_criteria(&milestone.criteria));
+    let funded_render = graph.nodes.iter().any(|n| n.id == "rendered");
+    let funded_shot = graph.nodes.iter().any(|n| n.id == "screenshot");
+
+    let now = chrono::Utc::now();
+    let due: Vec<store::VerificationCheckpointRow> = sqlx::query_as(
+        "SELECT * FROM verification_checkpoints WHERE submission_id = ? AND status = 'scheduled' AND due_at <= ? ORDER BY seq ASC",
+    )
+    .bind(&submission.id)
+    .bind(now.to_rfc3339())
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut ran = 0;
+    let mut results: Vec<Value> = Vec::new();
+    for checkpoint in &due {
+        // Claim the checkpoint so concurrent run-due calls cannot double-run it.
+        let claimed = sqlx::query(
+            "UPDATE verification_checkpoints SET status = 'running' WHERE id = ? AND status = 'scheduled'",
+        )
+        .bind(&checkpoint.id)
+        .execute(&state.pool)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            continue;
+        }
+        ran += 1;
+        let demo = check_demo(&evidence).await;
+        let mut details = vec![format!("demo: {}", demo.detail)];
+        let mut paid_cost = 0.0f64;
+        if funded_render {
+            let outcome = paid_evidence_outcome(
+                state,
+                &milestone,
+                &submission.id,
+                Some(&checkpoint.id),
+                &format!("checkpoint-{}", checkpoint.seq),
+                kite_evidence::EvidenceKind::Rendered,
+                &evidence.demo_url,
+                std::time::Instant::now(),
+            )
+            .await;
+            paid_cost += outcome.cost_usd;
+            details.push(format!("rendered: {}", outcome.detail));
+        }
+        if funded_shot {
+            let outcome = paid_evidence_outcome(
+                state,
+                &milestone,
+                &submission.id,
+                Some(&checkpoint.id),
+                &format!("checkpoint-{}", checkpoint.seq),
+                kite_evidence::EvidenceKind::Screenshot,
+                &evidence.demo_url,
+                std::time::Instant::now(),
+            )
+            .await;
+            paid_cost += outcome.cost_usd;
+            details.push(format!("screenshot: {}", outcome.detail));
+        }
+        let _ = paid_cost;
+        let passed = demo.status == "pass";
+        let detail = details.join(" ");
+        let new_status = if passed { "passed" } else { "failed" };
+        sqlx::query(
+            "UPDATE verification_checkpoints SET status = ?, detail = ?, completed_at = ? WHERE id = ?",
+        )
+        .bind(new_status)
+        .bind(&detail)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(&checkpoint.id)
+        .execute(&state.pool)
+        .await?;
+        store::add_event(
+            &state.pool,
+            &milestone.id,
+            if passed { "checkpoint_passed" } else { "checkpoint_failed" },
+            &format!("Delivery checkpoint {} {}: {}", checkpoint.seq, new_status, detail),
+        )
+        .await?;
+        results.push(json!({"seq": checkpoint.seq, "status": new_status, "detail": detail}));
+
+        if !passed {
+            break;
+        }
+
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM verification_checkpoints WHERE submission_id = ? AND status = 'scheduled'",
+        )
+        .bind(&submission.id)
+        .fetch_one(&state.pool)
+        .await?;
+        if remaining == 0 {
+            // Window complete: settle the held payment through the normal rail.
+            let settlement = payments::settle(
+                &state.cfg.kite,
+                &payment.id,
+                payment.amount_cents,
+                &payment.currency,
+                &submission.builder,
+                milestone.builder_address.as_deref(),
+                &milestone.title,
+            )
+            .await;
+            sqlx::query(
+                "UPDATE payments SET status = ?, tx_ref = ?, explorer_url = ?, session_ref = ?, approval_url = ?, note = ? WHERE id = ?",
+            )
+            .bind(&settlement.status)
+            .bind(settlement.tx_ref.as_deref())
+            .bind(settlement.explorer_url.as_deref())
+            .bind(settlement.session_ref.as_deref())
+            .bind(settlement.approval_url.as_deref())
+            .bind(&settlement.note)
+            .bind(&payment.id)
+            .execute(&state.pool)
+            .await?;
+            if settlement.status == "settled" {
+                store::set_state(&state.pool, &milestone.id, "released").await?;
+                ensure_receipt(state, &submission.id, &milestone.id).await?;
+                store::add_event(
+                    &state.pool,
+                    &milestone.id,
+                    "payment_released",
+                    "All delivery checkpoints passed; funds settled.",
+                )
+                .await?;
+            } else if settlement.status == "pending_approval" {
+                store::set_state(&state.pool, &milestone.id, "needs_review").await?;
+                store::add_event(
+                    &state.pool,
+                    &milestone.id,
+                    "kite_approval_pending",
+                    "Checkpoints passed. Kite Passport approval is required to complete settlement.",
+                )
+                .await?;
+            } else {
+                store::set_state(&state.pool, &milestone.id, "needs_review").await?;
+                store::add_event(
+                    &state.pool,
+                    &milestone.id,
+                    "payment_failed",
+                    &format!("Checkpoint window passed but settlement failed: {}", settlement.note),
+                )
+                .await?;
+            }
+            break;
+        }
+    }
+
+    Ok(json!({"ran": ran, "results": results}))
 }
 
 fn compute_assurance(serv_engine: &str, independent: &IndependentVerdict) -> Assurance {

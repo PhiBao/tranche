@@ -166,6 +166,16 @@ async fn build_detail(
         }
     }
 
+    let expenses = store::expenses_for_milestone(&state.pool, &milestone.id)
+        .await
+        .map_err(internal)?;
+    let checkpoints = store::checkpoints_for_milestone(&state.pool, &milestone.id)
+        .await
+        .map_err(internal)?;
+    let spent_micros = store::spent_micros(&state.pool, &milestone.id)
+        .await
+        .map_err(internal)?;
+
     Ok(json!({
         "milestone": {
             "id": milestone.id,
@@ -178,8 +188,24 @@ async fn build_detail(
             "ceiling_cents": milestone.ceiling_cents,
             "currency": milestone.currency,
             "state": milestone.state,
+            "builder_address": milestone.builder_address,
+            "verification_mode": milestone.verification_mode,
+            "verification_budget_micros": milestone.verification_budget_micros,
+            "verification_session_id": milestone.verification_session_id,
+            "verification_expires_at": milestone.verification_expires_at,
             "created_at": milestone.created_at,
             "updated_at": milestone.updated_at,
+        },
+        "verification": {
+            "mode": milestone.verification_mode,
+            "budget_micros": milestone.verification_budget_micros,
+            "spent_micros": spent_micros,
+            "remaining_micros": (milestone.verification_budget_micros - spent_micros).max(0),
+            "session_id": milestone.verification_session_id,
+            "expires_at": milestone.verification_expires_at,
+            "kite_verification": if state.cfg.kite.verification_command.is_some() { "live_api" } else { "unconfigured" },
+            "expenses": expenses,
+            "checkpoints": checkpoints,
         },
         "graph": graph,
         "graph_summary": graph_summary,
@@ -210,6 +236,26 @@ pub struct CreateMilestone {
     pub ceiling_cents: i64,
     #[serde(default)]
     pub program_id: Option<String>,
+    #[serde(default = "default_verification_mode")]
+    pub verification_mode: String,
+    #[serde(default)]
+    pub verification_budget_micros: i64,
+    #[serde(default)]
+    pub builder_address: Option<String>,
+}
+
+fn default_verification_mode() -> String {
+    "instant".to_string()
+}
+
+pub fn valid_verification_mode(mode: &str) -> bool {
+    matches!(mode, "instant" | "demo" | "watch")
+}
+
+pub fn valid_builder_address(address: &str) -> bool {
+    address.len() == 42
+        && address.starts_with("0x")
+        && address[2..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 pub async fn create_milestone(
@@ -247,6 +293,32 @@ pub async fn create_milestone(
             "The auto-release ceiling cannot exceed the tranche amount.",
         ));
     }
+    let verification_mode = body.verification_mode.trim().to_ascii_lowercase();
+    if !valid_verification_mode(&verification_mode) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "Verification mode must be instant, demo, or watch.",
+        ));
+    }
+    if body.verification_budget_micros < 0 || body.verification_budget_micros > 10_000_000 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "The verification budget must be between 0 and $10 (demo cap).",
+        ));
+    }
+    let builder_address = body
+        .builder_address
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    if let Some(address) = builder_address {
+        if !valid_builder_address(address) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "The builder wallet must be a 0x-prefixed 20-byte hex address.",
+            ));
+        }
+    }
 
     let program_id = body
         .program_id
@@ -263,13 +335,14 @@ pub async fn create_milestone(
         ));
     }
 
-    let graph = compile_criteria(criteria);
+    let funded = verification_mode != "instant" || body.verification_budget_micros > 0;
+    let graph = crate::domain::compile_criteria_with(criteria, funded);
     let graph_json = serde_json::to_string(&graph).map_err(internal)?;
     let id = format!("ms_{}", uuid::Uuid::new_v4().simple());
     let now = chrono::Utc::now().to_rfc3339();
     sqlx::query(
-        "INSERT INTO milestones (id, program_id, title, builder, criteria, graph_json, amount_cents, ceiling_cents, currency, state, sample_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'USDC', 'open', '{}', ?, ?)",
+        "INSERT INTO milestones (id, program_id, title, builder, criteria, graph_json, amount_cents, ceiling_cents, currency, state, sample_json, builder_address, verification_mode, verification_budget_micros, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'USDC', 'open', '{}', ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&program_id)
@@ -279,6 +352,9 @@ pub async fn create_milestone(
     .bind(graph_json)
     .bind(body.amount_cents)
     .bind(body.ceiling_cents)
+    .bind(builder_address)
+    .bind(&verification_mode)
+    .bind(body.verification_budget_micros)
     .bind(&now)
     .bind(&now)
     .execute(&state.pool)
@@ -300,6 +376,8 @@ pub async fn create_milestone(
 #[derive(Debug, Deserialize)]
 pub struct PreviewGraph {
     pub criteria: String,
+    #[serde(default)]
+    pub funded: bool,
 }
 
 /// Compiles criteria into an acceptance graph without publishing it.
@@ -312,7 +390,7 @@ pub async fn preview_graph(Json(body): Json<PreviewGraph>) -> ApiResult<Value> {
             "Criteria must be 20–4000 characters.",
         ));
     }
-    let graph = compile_criteria(criteria);
+    let graph = crate::domain::compile_criteria_with(criteria, body.funded);
     Ok(Json(json!({
         "graph": graph,
         "graph_summary": graph.summary(),
@@ -535,11 +613,7 @@ async fn start_verification(
     Ok(())
 }
 
-pub async fn approve_payment(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult<Value> {
+fn require_operator(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     if let Some(expected) = state.cfg.operator_token.as_deref() {
         let provided = headers
             .get("x-operator-token")
@@ -548,10 +622,38 @@ pub async fn approve_payment(
         if provided != expected {
             return Err(ApiError::new(
                 StatusCode::UNAUTHORIZED,
-                "A valid X-Operator-Token header is required to approve a settlement.",
+                "A valid X-Operator-Token header is required for this operator action.",
             ));
         }
     }
+    Ok(())
+}
+
+/// A payment whose delivery checkpoints are still scheduled cannot settle
+/// early — not via operator approval and not via a Kite retry.
+async fn reject_if_checkpoints_pending(state: &AppState, submission_id: &str) -> Result<(), ApiError> {
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM verification_checkpoints WHERE submission_id = ? AND status IN ('scheduled','running')",
+    )
+    .bind(submission_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(internal)?;
+    if pending > 0 {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Delivery checkpoints are still pending. The payment settles only when the verification window completes.",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn approve_payment(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<Value> {
+    require_operator(&state, &headers)?;
     let payment = store::get_payment(&state.pool, &id)
         .await
         .map_err(internal)?
@@ -581,6 +683,7 @@ pub async fn approve_payment(
             "The reasoning verdict did not accept the submission.",
         ));
     }
+    reject_if_checkpoints_pending(&state, &payment.submission_id).await?;
 
     let submission = store::get_submission(&state.pool, &payment.submission_id)
         .await
@@ -607,6 +710,7 @@ pub async fn approve_payment(
         payment.amount_cents,
         &payment.currency,
         &submission.builder,
+        milestone.builder_address.as_deref(),
         &milestone.title,
     )
     .await;
@@ -665,7 +769,9 @@ pub async fn approve_payment(
 pub async fn kite_retry(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Value> {
+    require_operator(&state, &headers)?;
     let payment = store::get_payment(&state.pool, &id)
         .await
         .map_err(internal)?
@@ -679,6 +785,24 @@ pub async fn kite_retry(
     if payment.status == "settled" {
         return Err(ApiError::new(StatusCode::CONFLICT, "Payment already settled."));
     }
+    if payment.status == "blocked" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "A blocked payment cannot be retried. The submission must be revised and reverified.",
+        ));
+    }
+    let verdict = store::verdict_for(&state.pool, &payment.submission_id)
+        .await
+        .map_err(internal)?;
+    if let Some(v) = verdict.as_ref() {
+        if v.final_decision == "bounce" || v.serv_decision != "accept" {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "The verdict did not accept this payment; a Kite retry cannot override it.",
+            ));
+        }
+    }
+    reject_if_checkpoints_pending(&state, &payment.submission_id).await?;
     let submission = store::get_submission(&state.pool, &payment.submission_id)
         .await
         .map_err(internal)?
@@ -693,6 +817,7 @@ pub async fn kite_retry(
         payment.amount_cents,
         &payment.currency,
         &submission.builder,
+        milestone.builder_address.as_deref(),
         &milestone.title,
     )
     .await;
@@ -811,6 +936,120 @@ pub async fn kite_status(
     })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AttachVerificationSession {
+    pub session_id: String,
+    pub budget_micros: i64,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+/// Attaches an operator-approved Kite Passport spending session to a
+/// milestone. The session itself is created and passkey-approved outside
+/// Tranche (`kpass session create --separate …`); Tranche only records the
+/// reference and its budget ceiling, then enforces both before any paid
+/// evidence call.
+pub async fn attach_verification_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<AttachVerificationSession>,
+) -> ApiResult<Value> {
+    require_operator(&state, &headers)?;
+    let session_id = body.session_id.trim();
+    if session_id.is_empty() || session_id.len() > 160 {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "A Passport session id is required."));
+    }
+    if body.budget_micros <= 0 || body.budget_micros > 10_000_000 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "The verification budget must be between $0.000001 and $10 (demo cap), in USD micros.",
+        ));
+    }
+    if let Some(expires) = body.expires_at.as_deref() {
+        if chrono::DateTime::parse_from_rfc3339(expires).is_err() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "expires_at must be an RFC3339 timestamp.",
+            ));
+        }
+    }
+    store::get_milestone(&state.pool, &id)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "Milestone not found"))?;
+    sqlx::query(
+        "UPDATE milestones SET verification_session_id = ?, verification_budget_micros = ?, verification_expires_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(session_id)
+    .bind(body.budget_micros)
+    .bind(body.expires_at.as_deref())
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(&id)
+    .execute(&state.pool)
+    .await
+    .map_err(internal)?;
+    store::add_event(
+        &state.pool,
+        &id,
+        "verification_session_attached",
+        &format!(
+            "Kite Passport verification session attached with a ${:.4} budget.",
+            body.budget_micros as f64 / 1_000_000.0
+        ),
+    )
+    .await
+    .map_err(internal)?;
+    Ok(Json(json!({
+        "milestone_id": id,
+        "session_id": session_id,
+        "budget_micros": body.budget_micros,
+        "expires_at": body.expires_at,
+    })))
+}
+
+/// Runs any delivery checkpoints that are due now. Safe to call repeatedly:
+/// checkpoints are claimed atomically and paid-evidence keys are stable.
+pub async fn run_due_checkpoints(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    store::get_milestone(&state.pool, &id)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "Milestone not found"))?;
+    let summary = executor::run_due_checkpoints(&state, &id)
+        .await
+        .map_err(internal)?;
+    Ok(Json(summary))
+}
+
+/// Serves a captured screenshot artifact. Only PNG artifacts are exposed;
+/// rendered-text artifacts stay in the node output excerpt.
+pub async fn evidence_image(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let artifact = store::artifact_by_id(&state.pool, &id)
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Evidence artifact not found"))?;
+    if artifact.kind != "screenshot" {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Artifact is not a screenshot."));
+    }
+    let safe_name = std::path::Path::new(&artifact.file_name)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Evidence file not found"))?;
+    let path = state.cfg.kite.evidence_dir.join(safe_name);
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "Evidence file not found"))?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "image/png")],
+        bytes,
+    )
+        .into_response())
+}
+
 fn round6(x: f64) -> f64 {
     (x * 1_000_000.0).round() / 1_000_000.0
 }
@@ -835,11 +1074,19 @@ fn build_proof(
     verdict: Option<&Value>,
     payment: Option<&store::PaymentRow>,
     nodes: &[store::NodeRunRow],
+    verification: &Value,
 ) -> Value {
     let node_cost = |id: &str| nodes.iter().filter(|n| n.node_id == id).map(|n| n.cost_usd).sum::<f64>();
-    let total_cost = round6(nodes.iter().map(|n| n.cost_usd).sum());
     let serv_cost = round6(node_cost("review"));
     let judge_cost = round6(node_cost("independent"));
+    let kite_micros = verification
+        .get("spent_micros")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let kite_cost = round6(kite_micros as f64 / 1_000_000.0);
+    // Total verification cost = SERV review + independent judge + every
+    // settled Kite x402 expense across initial verification and checkpoints.
+    let total_cost = round6(serv_cost + judge_cost + kite_cost);
 
     let get = |path: &[&str]| -> Value {
         let mut cur = verdict;
@@ -889,8 +1136,24 @@ fn build_proof(
         None => (Value::Null, Value::Null, Value::Null),
     };
 
+    let v_mode = verification.get("mode").cloned().unwrap_or(Value::Null);
+    let v_budget = verification.get("budget_micros").cloned().unwrap_or(Value::Null);
+    let v_spent = verification.get("spent_micros").cloned().unwrap_or(Value::Null);
+    let v_remaining = verification.get("remaining_micros").cloned().unwrap_or(Value::Null);
+    let v_session = verification.get("session_id").cloned().unwrap_or(Value::Null);
+    let v_checkpoints: Vec<Value> = verification
+        .get("checkpoints")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let v_passed = v_checkpoints
+        .iter()
+        .filter(|c| c.get("status").and_then(Value::as_str) == Some("passed"))
+        .count();
+    let v_checkpoint_counts = format!("{}/{}", v_passed, v_checkpoints.len());
+
     let hash_input = format!(
-        "tranche-proof/v1|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.6}|{:.6}|{:.6}",
+        "tranche-proof/v2|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:.6}|{:.6}|{:.6}|{}|{}|{}|{}|{}|{}",
         slug,
         issued_at,
         milestone_id,
@@ -917,6 +1180,12 @@ fn build_proof(
         total_cost,
         judge_cost,
         serv_cost,
+        s(&v_mode),
+        s(&v_budget),
+        s(&v_spent),
+        s(&v_remaining),
+        v_checkpoint_counts,
+        s(&v_session),
     );
     let proof_hash = {
         use sha2::{Digest, Sha256};
@@ -926,7 +1195,7 @@ fn build_proof(
     };
 
     json!({
-        "schema": "tranche-proof-receipt/v1",
+        "schema": "tranche-proof-receipt/v2",
         "receipt_slug": slug,
         "issued_at": issued_at,
         "milestone": {
@@ -957,10 +1226,12 @@ fn build_proof(
             }),
             None => Value::Null,
         },
+        "verification": verification.clone(),
         "costs_usd": {
             "total": total_cost,
             "serv_review": serv_cost,
             "independent_judge": judge_cost,
+            "kite_x402": kite_cost,
             "currency": "USD",
         },
         "hash_input": hash_input,
@@ -1033,6 +1304,26 @@ pub async fn receipt_detail(
             "created_at": v.created_at,
         })
     });
+    let v_expenses = store::expenses_for_milestone(&state.pool, &milestone.id)
+        .await
+        .map_err(internal)?;
+    let v_checkpoints = store::checkpoints_for_milestone(&state.pool, &milestone.id)
+        .await
+        .map_err(internal)?;
+    let v_spent = store::spent_micros(&state.pool, &milestone.id)
+        .await
+        .map_err(internal)?;
+    let verification_summary = json!({
+        "mode": milestone.verification_mode,
+        "budget_micros": milestone.verification_budget_micros,
+        "spent_micros": v_spent,
+        "remaining_micros": (milestone.verification_budget_micros - v_spent).max(0),
+        "session_id": milestone.verification_session_id,
+        "expires_at": milestone.verification_expires_at,
+        "builder_address": milestone.builder_address,
+        "expenses": v_expenses,
+        "checkpoints": v_checkpoints,
+    });
     let proof = build_proof(
         &receipt.slug,
         &receipt.created_at,
@@ -1047,6 +1338,7 @@ pub async fn receipt_detail(
         verdict_json.as_ref(),
         payment.as_ref(),
         &nodes,
+        &verification_summary,
     );
 
     Ok(Json(json!({
@@ -1110,6 +1402,22 @@ mod tests {
         }
     }
 
+    fn sample_verification() -> Value {
+        json!({
+            "mode": "watch",
+            "budget_micros": 100000,
+            "spent_micros": 7000,
+            "remaining_micros": 93000,
+            "session_id": "sess_1",
+            "checkpoints": [
+                {"seq": 1, "status": "passed"},
+                {"seq": 2, "status": "passed"},
+                {"seq": 3, "status": "scheduled"}
+            ],
+            "expenses": []
+        })
+    }
+
     fn sample_verdict(score: i64) -> Value {
         json!({
             "serv": {"decision": "accept", "score": score, "engine": "serv_graph_live"},
@@ -1129,18 +1437,20 @@ mod tests {
         let verdict = sample_verdict(88);
         let a = build_proof(
             "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
-            "USDC", "evhash", "graphhash", Some(&verdict), None, &nodes,
+            "USDC", "evhash", "graphhash", Some(&verdict), None, &nodes, &sample_verification(),
         );
         let b = build_proof(
             "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
-            "USDC", "evhash", "graphhash", Some(&verdict), None, &nodes,
+            "USDC", "evhash", "graphhash", Some(&verdict), None, &nodes, &sample_verification(),
         );
         assert_eq!(a["proof_hash"], b["proof_hash"]);
-        assert_eq!(a["costs_usd"]["total"], json!(0.0083));
+        assert_eq!(a["costs_usd"]["total"], json!(0.0153));
         assert_eq!(a["costs_usd"]["independent_judge"], json!(0.002));
         assert_eq!(a["serv_graphs"]["verification"], json!("gr_v"));
         assert_eq!(a["serv_graphs"]["policy_agreement"], json!("agree"));
-        assert_eq!(a["schema"], json!("tranche-proof-receipt/v1"));
+        assert_eq!(a["schema"], json!("tranche-proof-receipt/v2"));
+        assert_eq!(a["costs_usd"]["kite_x402"], json!(0.007));
+        assert_eq!(a["verification"]["mode"], json!("watch"));
     }
 
     #[test]
@@ -1148,11 +1458,11 @@ mod tests {
         let nodes = vec![node("review", 0.0063, None)];
         let a = build_proof(
             "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
-            "USDC", "evhash", "graphhash", Some(&sample_verdict(88)), None, &nodes,
+            "USDC", "evhash", "graphhash", Some(&sample_verdict(88)), None, &nodes, &sample_verification(),
         );
         let b = build_proof(
             "abc123", "2026-12-22T00:00:00Z", "ms_1", "Title", "builder", "Prog", 25000,
-            "USDC", "evhash", "graphhash", Some(&sample_verdict(10)), None, &nodes,
+            "USDC", "evhash", "graphhash", Some(&sample_verdict(10)), None, &nodes, &sample_verification(),
         );
         assert_ne!(a["proof_hash"], b["proof_hash"]);
     }

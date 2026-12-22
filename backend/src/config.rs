@@ -107,6 +107,17 @@ pub struct KiteConfig {
     pub payee: Option<String>,
     pub payout_command: Option<String>,
     pub status_command: Option<String>,
+    /// Adapter script that buys paid evidence through a Kite Passport
+    /// spending session (`scripts/kite_evidence.sh`). Without it — or
+    /// without a per-milestone session attached — paid evidence nodes are
+    /// labeled unconfigured and never spend.
+    pub verification_command: Option<String>,
+    /// Optional server-default verification session id. Per-milestone
+    /// sessions attached via the API take precedence.
+    pub verification_session_id: Option<String>,
+    /// Directory where paid-evidence artifacts (rendered text, screenshots)
+    /// are written by the adapter and read back by the backend.
+    pub evidence_dir: PathBuf,
 }
 
 impl KiteConfig {
@@ -185,6 +196,9 @@ impl Config {
                 payee: env_opt("KITE_PAYEE"),
                 payout_command: env_opt("KITE_PAYOUT_COMMAND"),
                 status_command: env_opt("KITE_STATUS_COMMAND"),
+                verification_command: env_opt("KITE_VERIFICATION_COMMAND"),
+                verification_session_id: env_opt("KITE_VERIFICATION_SESSION_ID"),
+                evidence_dir: PathBuf::from(env_or("EVIDENCE_DIR", "data/evidence")),
             },
             github_token: env_opt("GITHUB_TOKEN"),
             operator_token: env_opt("OPERATOR_TOKEN"),
@@ -207,6 +221,8 @@ impl Config {
             "judge_model": self.judge.model,
             "judge_provider": if self.judge.is_live() { Some(self.judge.provider_label()) } else { None },
             "payment_rail": self.kite.label(),
+            "kite_verification": if self.kite.verification_command.is_some() { "live_api" } else { "unconfigured" },
+            "kite_verification_session_env": self.kite.verification_session_id.is_some(),
             "assurance_policy": {
                 "medium_may_release": self.allow_medium_assurance,
                 "fixture_may_release": self.allow_fixture_release
