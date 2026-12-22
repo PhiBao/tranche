@@ -32,6 +32,17 @@ emit_failed() {
 }
 
 command -v kpass >/dev/null 2>&1 || emit_failed "kpass is not installed"
+
+# Optional: materialize Passport auth files from a Fly secret bundle
+# (base64 of a tar containing config.json, agent.json, sessions.json).
+if [ -n "${KITE_PASSPORT_BUNDLE_B64:-}" ]; then
+  mkdir -p "$HOME/.kite-passport" && chmod 700 "$HOME/.kite-passport" || emit_failed "cannot prepare kpass config dir"
+  if ! printf '%s' "$KITE_PASSPORT_BUNDLE_B64" | base64 -d 2>/dev/null | tar -xz -C "$HOME/.kite-passport" 2>/dev/null; then
+    emit_failed "could not unpack Passport auth bundle"
+  fi
+  chmod 600 "$HOME/.kite-passport/"*.json 2>/dev/null || true
+fi
+
 mkdir -p "$out_dir" || emit_failed "cannot create evidence directory"
 
 encoded="$(printf '%s' "$target" | jq -Rr '@uri')"
@@ -62,7 +73,7 @@ if ! KPASS_NO_BROWSER=1 kpass session execute \
       --method GET \
       --idempotency-key "$idem" \
       --output json >"$raw_file" 2>/tmp/kite-evidence.err; then
-  detail="$(jq -r '.user_message // .hint // .error // empty' "$raw_file" 2>/dev/null)"
+  detail="$(jq -r '.user_message // .hint // .error // .message // empty' "$raw_file" 2>/dev/null)"
   [ -n "$detail" ] || detail="$(head -c 300 /tmp/kite-evidence.err 2>/dev/null)"
   emit_failed "kpass session execute failed: ${detail:-no detail}"
 fi
