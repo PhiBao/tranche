@@ -362,9 +362,38 @@ async fn ensure_funded_seed(pool: &SqlitePool) -> anyhow::Result<()> {
         .fetch_one(pool)
         .await?;
     if exists > 0 {
+        // Dec 22: the first seed claimed browser rendering even when no
+        // Passport session was attached (paid nodes skip unconfigured).
+        // Align the public seed's claim with what is verifiable without a
+        // session; funded runs still collect paid evidence when configured.
+        let old: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM milestones WHERE id = 'ms_funded' AND criteria LIKE '%renders in a real browser%'",
+        )
+        .fetch_one(pool)
+        .await?;
+        if old > 0 {
+            let criteria = "The repository is public and its README documents SERV Reasoning. The live demo responds. The claim is supported by the linked evidence.";
+            let graph = crate::domain::compile_criteria_with(criteria, true);
+            let sample = serde_json::json!({
+                "label": "Passing submission with funded verification",
+                "repo_url": "https://github.com/PhiBao/tranche",
+                "demo_url": "https://tranche-serv.fly.dev",
+                "readme_url": "",
+                "claim": "The repository is public, its README documents SERV Reasoning, and the deployed demo URL responds with a live page."
+            });
+            sqlx::query(
+                "UPDATE milestones SET criteria = ?, graph_json = ?, sample_json = ?, state = CASE WHEN state IN ('needs_review','bounced') THEN 'open' ELSE state END, updated_at = ? WHERE id = 'ms_funded'",
+            )
+            .bind(criteria)
+            .bind(serde_json::to_string(&graph)?)
+            .bind(sample.to_string())
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(pool)
+            .await?;
+        }
         return Ok(());
     }
-    let criteria = "The repository is public and its README documents SERV Reasoning. The live demo responds and renders in a real browser. The claim is supported by the linked evidence.";
+    let criteria = "The repository is public and its README documents SERV Reasoning. The live demo responds. The claim is supported by the linked evidence.";
     let graph = crate::domain::compile_criteria_with(criteria, true);
     let now = chrono::Utc::now().to_rfc3339();
     let sample = serde_json::json!({
@@ -372,7 +401,7 @@ async fn ensure_funded_seed(pool: &SqlitePool) -> anyhow::Result<()> {
         "repo_url": "https://github.com/PhiBao/tranche",
         "demo_url": "https://tranche-serv.fly.dev",
         "readme_url": "",
-        "claim": "The repository is public, its README documents SERV Reasoning, and the deployed demo renders a live page in a real browser."
+        "claim": "The repository is public, its README documents SERV Reasoning, and the deployed demo URL responds with a live page."
     });
     sqlx::query(
         "INSERT INTO milestones (id, program_id, title, builder, criteria, graph_json, amount_cents, ceiling_cents, currency, state, sample_json, builder_address, verification_mode, verification_budget_micros, created_at, updated_at)
