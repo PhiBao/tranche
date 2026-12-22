@@ -55,3 +55,18 @@ terminal with `kpass`; never paste keys or session secrets into chat.
 Note: Fly currently runs `KITE_MODE=ledger` for the public demo, so the payout
 rail settles on the labeled demo ledger. Switch `KITE_MODE=passport` (with the
 operator passkey flow) for a real Base payout.
+
+## What was run on Dec 22 (verified)
+
+- Operator signed in via `kpass login` in the browser, registered agent
+  `opencode`, and approved a separate session: $0.01/tx, $0.05 total, 1h.
+- The Fly container has no interactive login, so the adapter unpacks
+  `KITE_PASSPORT_BUNDLE_B64` (base64 tar of `~/.kite-passport/{config,agent,sessions}.json`)
+  into `$HOME/.kite-passport` with 0600 perms when set. Remove the Fly secret
+  when no longer needed; it contains a long-lived login JWT.
+- Actual charges observed: rendered `web.cyberwarex.com/fetch` = $0.001 (catalog
+  listed $0.002), screenshot = $0.005. The adapter records `payment.amount`
+  (micros) and `payment.transaction_hash` from the `kpass` response; the budget
+  gate still reserves the higher catalog price.
+- Demo run receipt: `w6tr2dhrhw4s` — 3 checkpoints, 6 x402 payments, $0.018
+  settled, proof v2 valid.
